@@ -1020,6 +1020,27 @@ Link $git "$HOME\gone"
         Assert-Lines $r 'relative=True', 'apply=0', 'linked=True True', 'dotfiles=True', 'again=0 True', 'restore=0', 'relinked=True True',
             'dotfiles-after=True True', 'backup-files=0', 'changed=newer 1 True', 'plain=0 True [] True', 'last-copy=0 True', '.gitconfig=Failed', 'settings.json=Installed', 'dangling=True'
     }
+    'config-content' = {
+        $bytes = [IO.File]::ReadAllBytes("$Repo\vscode\extensions.txt")
+        Assert-True ($bytes -notcontains 0) 'extensions.txt must not be UTF-16'
+        Assert-True ($bytes[0] -ne 0xEF) 'extensions.txt must not have a BOM'
+        $ids = @([IO.File]::ReadAllLines("$Repo\vscode\extensions.txt") | Where-Object { $_ })
+        Assert-Equal $ids.Count @($ids | Sort-Object -Unique).Count 'duplicate extension'
+        Assert-True ($ids -contains 'esbenp.prettier-vscode') 'prettier is missing'
+
+        $settings = [IO.File]::ReadAllText("$Repo\vscode\settings.json")
+        foreach ($key in 'remote.portsAttributes', '"[go]"', 'java.configuration.runtimes') {
+            Assert-True (-not $settings.Contains($key)) "settings.json still has $key"
+        }
+        Assert-True (Test-Path -LiteralPath "$Repo\vscode\keybindings.json") 'keybindings.json is missing'
+
+        Assert-True (-not [IO.File]::ReadAllText("$Repo\git\.gitconfig").Contains('private.example')) '.gitconfig names a private server'
+        foreach ($case in @('user.name', 'ThuyNguyen'), @('core.autocrlf', 'true'), @('init.defaultBranch', 'main'),
+            @('credential.helper', 'manager'), @('alias.cl', 'clone'), @('alias.st', 'status'), @('alias.co', 'checkout'),
+            @('alias.ci', 'commit'), @('alias.br', 'branch')) {
+            Assert-Equal $case[1] (git config --file "$Repo\git\.gitconfig" --get $case[0]) $case[0]
+        }
+    }
     'scripts-parse' = {
         $files = Get-ChildItem -LiteralPath $Repo -Recurse -Force -Filter *.ps1 |
             Where-Object { $_.FullName.Substring($Repo.Length) -notmatch '^\\(\.git|\.superpowers)\\' }

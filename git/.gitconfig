@@ -1,10 +1,17 @@
 [user]
 	email = nguyenthuy010605@gmail.com
-	name = TNguyen
+	name = ThuyNguyen
 
 [alias]
 	st = status
 	co = checkout
 	ci = commit
 	br = branch
+	cl = clone
 	
+[core]
+	autocrlf = true
+[init]
+	defaultBranch = main
+[credential]
+	helper = manager

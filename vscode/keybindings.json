@@ -1,0 +1,12 @@
+[
+    {
+        "key": "alt+j",
+        "command": "editor.action.moveLinesDownAction",
+        "when": "editorTextFocus && vim.active && !inDebugRepl && !suggestWidgetVisible"
+    },
+    {
+        "key": "alt+k",
+        "command": "editor.action.moveLinesUpAction",
+        "when": "editorTextFocus && vim.active && !inDebugRepl && !suggestWidgetVisible"
+    }
+]
