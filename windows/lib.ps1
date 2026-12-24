@@ -60,3 +60,200 @@ function Invoke-Scoop([Parameter(Mandatory)][string[]]$Arguments) {
     scoop @Arguments | Out-Host
     $LASTEXITCODE
 }
+
+# With an install.json, Scoop's portable VS Code reads its settings from its own folder.
+function Get-VsCodeUserDir {
+    $current = "$(Get-ScoopRoot)\apps\vscode\current"
+    if (Test-Path -LiteralPath "$current\install.json") { "$current\data\user-data\User" } else { "$env:APPDATA\Code\User" }
+}
+
+# The config files of this repo and where they go.
+function Get-ConfigFiles {
+    $repo = Split-Path $PSScriptRoot
+    $user = Get-VsCodeUserDir
+    [pscustomobject]@{ Source = "$repo\git\.gitconfig"; Destination = "$env:USERPROFILE\.gitconfig" }
+    [pscustomobject]@{ Source = "$repo\vscode\settings.json"; Destination = "$user\settings.json" }
+    [pscustomobject]@{ Source = "$repo\vscode\keybindings.json"; Destination = "$user\keybindings.json" }
+}
+
+# The functions below handle the owner's files. They use [IO.File] because it treats
+# links alike on 5.1 and 7: Copy reads through one, Delete removes only the link.
+# [IO.File]::Copy without overwrite also never writes through a link.
+
+function Get-BackupDir { "$env:USERPROFILE\.my-dev-setup\backup" }
+
+# Unlike Test-Path, throws when the answer is unknown. True for a link that leads nowhere.
+function Test-FileExists([string]$Path) {
+    try { $null = [IO.File]::GetAttributes($Path); $true }
+    catch [IO.FileNotFoundException], [IO.DirectoryNotFoundException] { $false }
+}
+
+# The content in a form that -ceq can compare; $null when there is none.
+function Read-Base64([string]$Path) {
+    try { [Convert]::ToBase64String([IO.File]::ReadAllBytes($Path)) }
+    catch [IO.FileNotFoundException], [IO.DirectoryNotFoundException] { return $null }
+}
+
+# The absolute target of a symlink, $null for anything else.
+function Get-LinkTarget([string]$Path) {
+    $item = Get-Item -LiteralPath $Path -Force
+    if ($item.LinkType -ne 'SymbolicLink') { return $null }
+    $target = @($item.Target)[0]
+    if (-not $target) { throw "Cannot read the target of the link $Path" }
+    [IO.Path]::GetFullPath([IO.Path]::Combine([IO.Path]::GetDirectoryName($Path), $target))
+}
+
+function New-FileLink([string]$Path, [string]$Target) {
+    # Only 5.1 expands wildcards in -Target.
+    if ($PSVersionTable.PSEdition -ne 'Core') { $Target = [WildcardPattern]::Escape($Target) }
+    $null = New-Item -ItemType SymbolicLink -Path $Path -Target $Target -ErrorAction Stop
+}
+
+function Remove-OneFile([string]$Path) {
+    $attributes = [IO.File]::GetAttributes($Path)
+    if (($attributes -band [IO.FileAttributes]::ReadOnly) -and -not ($attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        [IO.File]::SetAttributes($Path, 'Normal')
+    }
+    [IO.File]::Delete($Path)
+}
+
+# Never overwrites. Returns once the copy is on disk and has the same content.
+function Copy-Verified([string]$From, [string]$To) {
+    [IO.File]::Copy($From, $To)
+    [IO.File]::SetAttributes($To, 'Normal')
+    $stream = [IO.File]::Open($To, 'Open', 'ReadWrite')
+    try { $stream.Flush($true) } finally { $stream.Dispose() }
+    if ((Read-Base64 $From) -cne (Read-Base64 $To)) { throw "$To differs from $From after copying" }
+}
+
+# Copies a file into the backup folder under a free name, and returns that name.
+function Save-Copy([string]$Path, [switch]$Original) {
+    $folder = Get-BackupDir
+    $null = [IO.Directory]::CreateDirectory($folder)
+    $leaf = [IO.Path]::GetFileName($Path)
+    $stamped = "$leaf.$(Get-Date -Format 'yyyyMMdd-HHmmss')"
+    for ($i = 0; ; $i++) {
+        $name = if ($Original) { "$i-$leaf" } elseif ($i) { "$stamped-$i" } else { $stamped }
+        if (-not (Test-FileExists "$folder\$name")) { break }
+    }
+    Copy-Verified $Path "$folder\$name"
+    $name
+}
+
+function Get-BackupEntries {
+    $file = "$(Get-BackupDir)\backup.json"
+    if (-not (Test-FileExists $file)) { return }
+    try {
+        $state = [IO.File]::ReadAllText($file) | ConvertFrom-Json
+        if ($null -eq $state.files) { throw 'it has no list of files' }
+        foreach ($entry in $state.files) {
+            # A missing "backup" must not pass for null, which means: delete the file.
+            foreach ($name in 'path', 'backup', 'link') {
+                if (-not $entry -or -not $entry.PSObject.Properties[$name]) { throw "an entry has no '$name'" }
+            }
+            if (-not $entry.path -or $entry.backup -ceq '' -or ($entry.link -and -not $entry.backup)) { throw 'an entry has an empty value' }
+        }
+    } catch { throw "Cannot read $file, so no config was changed: $($_.Exception.Message)" }
+    $state.files
+}
+
+function Save-BackupEntries([object[]]$Entries) {
+    $file = "$(Get-BackupDir)\backup.json"
+    if (-not $Entries) { [IO.File]::Delete($file); return }
+    $bytes = [Text.Encoding]::UTF8.GetBytes(([pscustomobject]@{ files = $Entries } | ConvertTo-Json -Depth 5))
+    $stream = [IO.File]::Create("$file.tmp")
+    try { $stream.Write($bytes, 0, $bytes.Length); $stream.Flush($true) } finally { $stream.Dispose() }
+    if (Test-FileExists $file) { [IO.File]::Replace("$file.tmp", $file, [NullString]::Value) } else { [IO.File]::Move("$file.tmp", $file) }
+}
+
+# Replaces Destination by a link to Source, or a copy. At every point the owner's
+# original is either still in place or listed in backup.json. Pass absolute paths;
+# they are recorded as given, because 5.1 and 7 expand short names differently.
+function Install-ConfigFile {
+    param([Parameter(Mandatory)][string]$Source, [Parameter(Mandatory)][string]$Destination)
+    $ErrorActionPreference = 'Stop'
+    $wanted = Read-Base64 $Source
+    if ($null -eq $wanted) { throw "$Source is missing from the repo" }
+    $entries = @(Get-BackupEntries)
+    $exists = Test-FileExists $Destination
+    $current = Read-Base64 $Destination
+
+    if (-not ($entries | Where-Object { $_.path -eq $Destination })) {
+        $entry = [pscustomobject]@{ path = $Destination; backup = $null; link = $null }
+        if ($exists) {
+            if ($null -eq $current) { throw "$Destination is a link to a missing file, so it cannot be backed up" }
+            $entry.link = Get-LinkTarget $Destination
+            $entry.backup = Save-Copy $Destination -Original
+        }
+        $null = [IO.Directory]::CreateDirectory((Get-BackupDir))
+        Save-BackupEntries ($entries + $entry)
+    } elseif ($null -ne $current -and $current -cne $wanted) {
+        $null = Save-Copy $Destination
+    }
+
+    $null = [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($Destination))
+    if ($exists) { Remove-OneFile $Destination }
+    try { New-FileLink $Destination $Source }
+    catch {
+        Write-Host "Copying $Destination, no symlink: $($_.Exception.Message)"
+        Copy-Verified $Source $Destination
+    }
+    if ((Read-Base64 $Destination) -cne $wanted) { throw "$Destination differs from $Source after applying" }
+}
+
+function Restore-ConfigFile([Parameter(Mandatory)]$Entry) {
+    $path = $Entry.path
+    $exists = Test-FileExists $path
+    $wanted = $null
+    if ($Entry.backup) {
+        $original = "$(Get-BackupDir)\$($Entry.backup)"
+        $wanted = Read-Base64 $original
+        if ($null -eq $wanted) { throw "its backup $original is missing" }
+        # Already back. A link must also still lead to the content, or the backup is the last copy.
+        if ($exists -and (Get-LinkTarget $path) -eq $Entry.link -and (Read-Base64 $path) -ceq $wanted) { return }
+    }
+    if ($exists) {
+        # What the owner wrote after setup is theirs too.
+        $current = Read-Base64 $path
+        $known = @($wanted) + @(Get-ConfigFiles | ForEach-Object { Read-Base64 $_.Source })
+        if ($null -ne $current -and $known -cnotcontains $current) { $null = Save-Copy $path }
+        Remove-OneFile $path
+    }
+    if (-not $Entry.backup) { return }
+
+    $null = [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($path))
+    if ($Entry.link) {
+        try {
+            $target = Read-Base64 $Entry.link
+            if ($null -eq $target) { throw 'the target is missing' }
+            # The target changed since setup: keep what the owner had then as well.
+            if ($target -cne $wanted) { $null = Save-Copy $original }
+            New-FileLink $path $Entry.link
+            if ((Read-Base64 $path) -cne $target) { throw 'the new link shows something else' }
+            return
+        } catch { Write-Host "$path was a link to $($Entry.link), restoring it as a file: $($_.Exception.Message)" }
+    }
+    Copy-Verified $original $path
+}
+
+# Returns the paths that could not be restored. They stay in backup.json for the next run.
+function Restore-ConfigFiles {
+    $ErrorActionPreference = 'Stop'
+    $entries = @(Get-BackupEntries)
+    foreach ($entry in $entries) {
+        try {
+            Restore-ConfigFile $entry
+            $entries = @($entries | Where-Object { $_.path -ne $entry.path })
+            Save-BackupEntries $entries
+        } catch {
+            Write-Host "Could not restore $($entry.path): $($_.Exception.Message)"
+            $entry.path
+            continue
+        }
+        # Only now is the original back in place and no longer needed here.
+        if ($entry.backup) {
+            try { [IO.File]::Delete("$(Get-BackupDir)\$($entry.backup)") }
+            catch { Write-Host "Restored $($entry.path), but its backup is still there: $($_.Exception.Message)" }
+        }
+    }
+}

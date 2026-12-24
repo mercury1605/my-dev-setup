@@ -123,7 +123,8 @@ function New-Sandbox {
         [string[]]$Tools = @('scoop', 'git', 'code', 'winget', 'wsl'),
         [string]$HomeName = 'home'
     )
-    $root = Join-Path $env:TEMP "mds-$([IO.Path]::GetRandomFileName().Replace('.', ''))"
+    # GitHub runners have a short name (RUNNER~1) in TEMP; Get-Item expands it.
+    $root = Join-Path (Get-Item -LiteralPath $env:TEMP).FullName "mds-$([IO.Path]::GetRandomFileName().Replace('.', ''))"
     $script:Sandboxes += $root
     # A killed worker cannot clean up, so the pool needs the name beforehand.
     if ($env:MDS_TEST_CHILD -eq 'scenario') { [Console]::Out.WriteLine("  sandbox made: $root") }
@@ -231,6 +232,67 @@ function Invoke-Hook([string]$Name, [string[]]$Inputs) {
             }
         }
     }
+}
+
+function Assert-Lines($Result, [string[]]$Lines) {
+    foreach ($line in $Lines) {
+        Assert-True ($Result.Output -match "(?m)^$([regex]::Escape($line))\r?$") "missing '$line' in:`n$($Result.Output)"
+    }
+}
+
+# A sandbox whose owner has a .gitconfig and VS Code settings, but no keybindings.
+function New-ConfigSandbox([string]$HomeName = 'home') {
+    $root = New-Sandbox -HomeName $HomeName
+    $user = "$root\$HomeName\AppData\Roaming\Code\User"
+    $null = New-Item -ItemType Directory -Force "$root\original", $user
+    # Mixed line endings, no final newline and bytes that are not valid UTF-8.
+    [IO.File]::WriteAllBytes("$root\original\.gitconfig", [byte[]](91, 97, 93, 13, 10, 98, 10, 255, 0, 233))
+    [IO.File]::WriteAllText("$root\original\settings.json", "{ ""owner"": ""V$([char]0x0103)n"" }`r`n")
+    Copy-Item -LiteralPath "$root\original\.gitconfig" "$root\$HomeName"
+    Copy-Item -LiteralPath "$root\original\settings.json" $user
+    Set-Content -LiteralPath "$root\repo\vscode\keybindings.json" -Value '[]'
+    Copy-Item -LiteralPath "$root\repo\git\.gitconfig" "$root\repo-gitconfig"
+    $root
+}
+
+function Invoke-Config([string]$Root, [string]$Command, [hashtable]$Env = @{ FAKE_NO_SYMLINK = '1' }) {
+    $setup = @'
+$git = "$HOME\.gitconfig"
+$user = "$env:APPDATA\Code\User"
+$settings = "$user\settings.json"
+$backup = "$HOME\.my-dev-setup\backup"
+$original = "$env:FAKE_ROOT\original"
+function Same($A, $B) {
+    $A, $B = foreach ($file in $A, $B) { [Convert]::ToBase64String([IO.File]::ReadAllBytes((Get-Item -LiteralPath $file -Force).FullName)) }
+    $A -ceq $B
+}
+
+'@
+    $r = Invoke-Sandbox -Root $Root -Command ($setup + $Command + "`nexit 0") -Env $Env
+    Assert-Equal 0 $r.ExitCode $r.Output
+    $r
+}
+
+function Test-ConfigRoundtrip([string]$HomeName) {
+    $r = Invoke-Config (New-ConfigSandbox $HomeName) @'
+& .\windows\apply-config.ps1 | ForEach-Object { "$($_.Name)=$($_.Status)" }
+"apply=$LASTEXITCODE"
+"applied=$((Same $git .\git\.gitconfig) -and (Same $settings .\vscode\settings.json) -and (Same "$user\keybindings.json" .\vscode\keybindings.json))"
+$state = [IO.File]::ReadAllText("$backup\backup.json") | ConvertFrom-Json
+"state=$(($state.files | ForEach-Object { "$($_.path.Substring($HOME.Length)):$($_.backup):$($_.link)" }) -join ',')"
+"saved=$((Same "$backup\0-.gitconfig" "$original\.gitconfig") -and (Same "$backup\0-settings.json" "$original\settings.json"))"
+$out = & .\windows\restore.ps1 6>&1 | Out-String; "restore=$LASTEXITCODE"
+"original=$((Same $git "$original\.gitconfig") -and (Same $settings "$original\settings.json"))"
+"keybindings=$(Test-Path -LiteralPath "$user\keybindings.json")"
+"backup-files=$(@(Get-ChildItem -LiteralPath $backup).Count)"
+$missing = 'gh auth logout', 'codex logout', '/logout', 'Chrome', 'Postman', 'git:https://github.com' | Where-Object { -not $out.Contains($_) }
+"missing-reminders=$missing"
+$out = & .\windows\restore.ps1 6>&1 | Out-String; "twice=$LASTEXITCODE $($out.Contains('Nothing to restore')) $(Same $git "$original\.gitconfig")"
+'@
+    $code = '\AppData\Roaming\Code\User'
+    Assert-Lines $r '.gitconfig=Installed', 'settings.json=Installed', 'keybindings.json=Installed', 'apply=0', 'applied=True',
+        "state=\.gitconfig:0-.gitconfig:,$code\settings.json:0-settings.json:,$code\keybindings.json::", 'saved=True', 'restore=0',
+        'original=True', 'keybindings=False', 'backup-files=0', 'missing-reminders=', 'twice=0 True True'
 }
 
 # Tasks add scenarios here. Call Skip-Scenario to skip one.
@@ -679,6 +741,189 @@ exit 0
         Assert-Equal 0 $r.ExitCode $r.Output
         Assert-True ($r.Output -match '(?m)^code=1\r?$') $r.Output
         Assert-True ($r.Output -match '(?m)^scoop is not on PATH') $r.Output
+    }
+    'config-roundtrip' = { Test-ConfigRoundtrip 'home' }
+    'config-unicode-home' = { Test-ConfigRoundtrip "Nguy$([char]0x1EC5)n V$([char]0x0103)n A" }
+    'config-rerun-keeps-original' = {
+        # Every copy falls in the same second. The home has brackets, which are wildcards elsewhere.
+        $r = Invoke-Config (New-ConfigSandbox 'a [b]') @'
+function Get-Date { '20261225-101112' }
+foreach ($text in 'edit 1', 'edit 2', 'edit 3') {
+    $null = & .\windows\apply-config.ps1
+    [IO.File]::WriteAllText($settings, $text)
+}
+$out = & .\windows\restore.ps1 6>&1 | Out-String
+"restore=$LASTEXITCODE"
+"original=$((Same $git "$original\.gitconfig") -and (Same $settings "$original\settings.json"))"
+$kept = @(Get-ChildItem -LiteralPath $backup | Sort-Object Name)
+"kept=$(($kept | ForEach-Object { "$($_.Name):$([IO.File]::ReadAllText($_.FullName))" }) -join ',')"
+"printed=$(@($kept | Where-Object { $out.Contains($_.FullName) }).Count)"
+'@
+        Assert-Lines $r 'restore=0', 'original=True', 'printed=3',
+            'kept=settings.json.20261225-101112:edit 1,settings.json.20261225-101112-1:edit 2,settings.json.20261225-101112-2:edit 3'
+    }
+    'config-interrupted' = {
+        $r = Invoke-Config (New-ConfigSandbox) @'
+# Killed while copying the first original, and while writing backup.json.
+$null = New-Item -ItemType Directory -Force $backup
+[IO.File]::WriteAllText("$backup\0-.gitconfig", 'orphan')
+[IO.File]::WriteAllText("$backup\backup.json.tmp", '{ "files": [')
+$null = & .\windows\apply-config.ps1; "apply=$LASTEXITCODE"
+"orphan=$([IO.File]::ReadAllText("$backup\0-.gitconfig"))"
+# Killed before the original was removed, and after.
+Copy-Item -LiteralPath "$original\settings.json" $settings -Force
+Remove-Item -LiteralPath $git
+$null = & .\windows\apply-config.ps1; "again=$LASTEXITCODE"
+"applied=$((Same $git .\git\.gitconfig) -and (Same $settings .\vscode\settings.json))"
+$null = & .\windows\restore.ps1 6>&1; "restore=$LASTEXITCODE"
+"original=$((Same $git "$original\.gitconfig") -and (Same $settings "$original\settings.json"))"
+"orphan-after=$([IO.File]::ReadAllText("$backup\0-.gitconfig"))"
+'@
+        Assert-Lines $r 'apply=0', 'orphan=orphan', 'again=0', 'applied=True', 'restore=0', 'original=True', 'orphan-after=orphan'
+    }
+    'config-bad-state' = {
+        $r = Invoke-Config (New-ConfigSandbox) @'
+$null = New-Item -ItemType Directory -Force $backup
+$file = "$backup\backup.json"
+$good = "{ ""path"": ""$($git.Replace('\', '\\'))"", ""backup"": null, ""link"": null }"
+$bad = '', 'null', '{ "files": [ { "pa', '{}', '{ "files": null }', "{ ""files"": [ $good, { ""path"": ""C:\\x"" } ] }",
+    "{ ""files"": [ $($good.Replace('"backup": null', '"backup": ""')) ] }"
+for ($i = 0; $i -lt $bad.Count; $i++) {
+    [IO.File]::WriteAllText($file, $bad[$i])
+    try { $null = & .\windows\apply-config.ps1; "apply$i=ran" } catch { "apply$i=$($_.Exception.Message.Contains($file))" }
+    $out = & .\windows\restore.ps1 6>&1 | Out-String
+    "restore$i=$LASTEXITCODE $($out.Contains($file))"
+    "same$i=$((Same $git "$original\.gitconfig") -and (Same $settings "$original\settings.json") -and [IO.File]::ReadAllText($file) -ceq $bad[$i])"
+}
+"files=$(@(Get-ChildItem -LiteralPath $backup).Count)"
+'@
+        Assert-Lines $r (@(0..6 | ForEach-Object { "apply$_=True"; "restore$_=1 True"; "same$_=True" }) + 'files=1')
+    }
+    'config-apply-failure' = {
+        $root = New-ConfigSandbox
+        Remove-Item -LiteralPath "$root\repo\vscode\keybindings.json"
+        $r = Invoke-Config $root @'
+# Readable but not removable: the backup is made, then the replacement fails.
+$lock = [IO.File]::Open($git, 'Open', 'Read', 'Read')
+& .\windows\apply-config.ps1 | ForEach-Object { "$($_.Name)=$($_.Status) $($_.Detail)" }
+"apply=$LASTEXITCODE"
+$lock.Dispose()
+"git-untouched=$(Same $git "$original\.gitconfig")"
+"settings-applied=$(Same $settings .\vscode\settings.json)"
+"keybindings=$(Test-Path -LiteralPath "$user\keybindings.json")"
+$null = & .\windows\restore.ps1 6>&1; "restore=$LASTEXITCODE"
+"original=$((Same $git "$original\.gitconfig") -and (Same $settings "$original\settings.json"))"
+'@
+        Assert-Lines $r 'apply=1', 'git-untouched=True', 'settings-applied=True', 'keybindings=False', 'restore=0', 'original=True'
+        Assert-True ($r.Output -match '(?m)^\.gitconfig=Failed .*\.gitconfig') $r.Output
+        Assert-True ($r.Output -match '(?m)^settings\.json=Installed') $r.Output
+        Assert-True ($r.Output -match '(?m)^keybindings\.json=Failed .*vscode\\keybindings\.json') $r.Output
+    }
+    'config-vscode-portable' = {
+        $root = New-Sandbox
+        Set-Content -LiteralPath "$root\repo\vscode\keybindings.json" -Value '[]'
+        $r = Invoke-Config $root @'
+$vscode = "$HOME\scoop\apps\vscode\current"
+$portable = "$vscode\data\user-data\User"
+$null = New-Item -ItemType Directory -Force "$vscode\data"
+Set-Content -LiteralPath "$vscode\install.json" -Value '{}'
+$null = & .\windows\apply-config.ps1; "apply=$LASTEXITCODE"
+"portable=$((Same "$portable\settings.json" .\vscode\settings.json) -and (Same "$portable\keybindings.json" .\vscode\keybindings.json))"
+"appdata=$(Test-Path -LiteralPath $user)"
+# The folder moves between two runs: restore must cover both places.
+Remove-Item -LiteralPath "$vscode\install.json"
+$null = New-Item -ItemType Directory -Force $user
+[IO.File]::WriteAllText($settings, 'mine')
+$null = & .\windows\apply-config.ps1; "moved=$LASTEXITCODE $(Same $settings .\vscode\settings.json)"
+Set-Content -LiteralPath "$vscode\install.json" -Value '{}'
+$null = & .\windows\restore.ps1 6>&1; "restore=$LASTEXITCODE"
+"original=$([IO.File]::ReadAllText($settings)) $(Test-Path -LiteralPath "$portable\settings.json") $(Test-Path -LiteralPath $git)"
+'@
+        Assert-Lines $r 'apply=0', 'portable=True', 'appdata=False', 'moved=0 True', 'restore=0', 'original=mine False False'
+    }
+    'config-restore-partial' = {
+        $r = Invoke-Config (New-ConfigSandbox) @'
+$null = & .\windows\apply-config.ps1
+$lock = [IO.File]::Open($settings, 'Open', 'Read', 'None')
+$out = & .\windows\restore.ps1 6>&1 | Out-String
+"locked=$LASTEXITCODE $($out.Contains($settings))"
+$lock.Dispose()
+"others=$((Same $git "$original\.gitconfig") -and -not (Test-Path -LiteralPath "$user\keybindings.json"))"
+$left = @(([IO.File]::ReadAllText("$backup\backup.json") | ConvertFrom-Json).files)
+"left=$($left.Count) $($left[0].path -eq $settings) $(Same "$backup\$($left[0].backup)" "$original\settings.json")"
+# Without its backup, the current file must stay.
+Move-Item -LiteralPath "$backup\$($left[0].backup)" "$HOME\away"
+$null = & .\windows\restore.ps1 6>&1; "no-backup=$LASTEXITCODE $(Same $settings .\vscode\settings.json)"
+Move-Item -LiteralPath "$HOME\away" "$backup\$($left[0].backup)"
+$null = & .\windows\restore.ps1 6>&1; "unlocked=$LASTEXITCODE $(Same $settings "$original\settings.json")"
+"backup-files=$(@(Get-ChildItem -LiteralPath $backup).Count)"
+'@
+        Assert-Lines $r 'locked=1 True', 'others=True', 'left=1 True True', 'no-backup=1 True', 'unlocked=0 True', 'backup-files=0'
+    }
+    'config-restore-nothing' = {
+        $r = Invoke-Config (New-ConfigSandbox) @'
+& .\windows\restore.ps1; "restore=$LASTEXITCODE"
+"original=$((Same $git "$original\.gitconfig") -and (Same $settings "$original\settings.json"))"
+'@
+        Assert-Lines $r 'Nothing to restore', 'restore=0', 'original=True'
+    }
+    'config-symlink' = {
+        $root = New-ConfigSandbox
+        try { $null = New-Item -ItemType SymbolicLink -Path "$root\probe" -Target "$root\home-name" }
+        catch { Skip-Scenario "no symlink privilege: $($_.Exception.Message)" }
+        $r = Invoke-Config $root -Env @{} @'
+function Target($Path) { @((Get-Item -LiteralPath $Path -Force).Target)[0] }
+function Link($Path, $To) {
+    if (Test-Path -LiteralPath $Path) { [IO.File]::Delete($Path) }
+    $null = cmd /c mklink $Path $To
+}
+$dotfiles = "$HOME\dotfiles"
+$null = New-Item -ItemType Directory $dotfiles
+Move-Item -LiteralPath $git, $settings $dotfiles
+Link $git "$dotfiles\.gitconfig"
+Link $settings '..\..\..\..\dotfiles\settings.json'
+function Dotfiles { (Same "$dotfiles\.gitconfig" "$original\.gitconfig") -and (Same "$dotfiles\settings.json" "$original\settings.json") }
+"relative=$(Same $settings "$original\settings.json")"
+
+$null = & .\windows\apply-config.ps1; "apply=$LASTEXITCODE"
+"linked=$((Target $git) -eq (Get-Item .\git\.gitconfig -Force).FullName) $((Target $settings) -eq (Get-Item .\vscode\settings.json).FullName)"
+"dotfiles=$(Dotfiles)"
+# The repo moved, so the link of the last run leads nowhere.
+Link $git "$HOME\gone"
+$null = & .\windows\apply-config.ps1; "again=$LASTEXITCODE $(Same $git .\git\.gitconfig)"
+$null = & .\windows\restore.ps1 6>&1; "restore=$LASTEXITCODE"
+"relinked=$((Target $git) -eq "$dotfiles\.gitconfig") $((Target $settings) -eq "$dotfiles\settings.json")"
+"dotfiles-after=$(Dotfiles) $(Same .\git\.gitconfig "$env:FAKE_ROOT\repo-gitconfig")"
+"backup-files=$(@(Get-ChildItem -LiteralPath $backup).Count)"
+
+# The owner changed a dotfile after setup: it stays, and so does the older content.
+$null = & .\windows\apply-config.ps1
+[IO.File]::WriteAllText("$dotfiles\settings.json", 'newer')
+$null = & .\windows\restore.ps1 6>&1
+$kept = @(Get-ChildItem -LiteralPath $backup)
+"changed=$([IO.File]::ReadAllText($settings)) $($kept.Count) $(Same $kept[0].FullName "$original\settings.json")"
+Copy-Item -LiteralPath "$original\settings.json" $dotfiles
+
+# The privilege is gone at restore time: the content comes back as a plain file.
+$null = & .\windows\apply-config.ps1
+$env:FAKE_NO_SYMLINK = '1'
+$null = & .\windows\restore.ps1 6>&1; "plain=$LASTEXITCODE $(Same $git "$original\.gitconfig") [$(Target $git)] $(Dotfiles)"
+$env:FAKE_NO_SYMLINK = ''
+
+# The original link is still there, but its target is gone: the backup is the last copy.
+Link $git "$dotfiles\.gitconfig"
+$null = & .\windows\apply-config.ps1
+Link $git "$dotfiles\.gitconfig"
+Remove-Item -LiteralPath "$dotfiles\.gitconfig"
+$null = & .\windows\restore.ps1 6>&1; "last-copy=$LASTEXITCODE $(Same $git "$original\.gitconfig")"
+
+# A link without content cannot be backed up, so it must stay.
+Link $git "$HOME\gone"
+& .\windows\apply-config.ps1 | ForEach-Object { "$($_.Name)=$($_.Status)" }
+"dangling=$((Target $git) -eq "$HOME\gone")"
+'@
+        Assert-Lines $r 'relative=True', 'apply=0', 'linked=True True', 'dotfiles=True', 'again=0 True', 'restore=0', 'relinked=True True',
+            'dotfiles-after=True True', 'backup-files=0', 'changed=newer 1 True', 'plain=0 True [] True', 'last-copy=0 True', '.gitconfig=Failed', 'settings.json=Installed', 'dangling=True'
     }
     'scripts-parse' = {
         $files = Get-ChildItem -LiteralPath $Repo -Recurse -Force -Filter *.ps1 |
