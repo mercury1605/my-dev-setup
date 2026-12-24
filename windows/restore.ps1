@@ -39,12 +39,13 @@ try {
 
 Write-Host @'
 
-Installed tools stay. Before handing the machine back, sign out of your accounts:
+Installed tools stay. Before handing the machine back, sign out where you signed in,
+and leave the accounts of the owner alone:
   gh auth logout
   codex logout
   /logout in Claude Code
   Chrome and Postman
-  Windows Credential Manager: remove git:https://github.com
+  Windows Credential Manager: remove git:https://github.com, if it is yours
 '@
 
 if ($failed) {

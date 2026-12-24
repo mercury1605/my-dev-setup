@@ -24,7 +24,7 @@ Give the machine back, from any folder (if you cloned somewhere else, use that p
 powershell -ExecutionPolicy Bypass -File "$HOME\my-dev-setup\windows\restore.ps1"
 ```
 
-Setup prints what it installed, what was already there and what failed. It can be run again: it installs only what is missing, but applies the config again. A config file that was copied rather than linked, and edited since, is replaced by the repo's version; the edited file is kept under a timestamped name in `~\.my-dev-setup\backup`. The log is `logs/setup.log`.
+Setup prints what it installed, what was already there and what failed. It can be run again: it installs only what is missing, but applies the config again. A config file that was copied rather than linked, and edited since, is replaced by the repo's version; the edited file is kept under a timestamped name in `~\.my-dev-setup\backup`. Without VS Code on the machine, its settings are reported as failed and not written. The log is `logs/setup.log`.
 
 ## Tools
 
@@ -59,6 +59,8 @@ Setup also installs the extensions of `vscode/extensions.txt` and applies `git/.
 - The config files may be symlinks into the cloned folder, so restore **before** deleting it. Through a link, edits in VS Code or by `git config --global` change the repo.
 - The originals are in `~\.my-dev-setup\backup` until restored.
 - Tools stay installed.
+- VS Code extensions stay too. Setup lists the ones it installed itself in `~\.my-dev-setup\backup\installed-extensions.txt`, and restore prints a `code --uninstall-extension` command for each. Removing an extension pack also removes the extensions in it, even ones that were there before setup. The list is kept, also over several runs of setup, until you delete it.
+- Sign out only where you signed in: on a borrowed machine, `gh` and the `git:https://github.com` credential may be the owner's.
 - Read-only and hidden attributes are not restored.
 - If `Code\User` is itself a junction, the file behind it is replaced and restored.
 - If the share behind an original link is gone, the content is still in `~\.my-dev-setup\backup`.
@@ -66,8 +68,9 @@ Setup also installs the extensions of `vscode/extensions.txt` and applies `git/.
 
 ## Known limits of setup
 
+- Config files are links into this repo only with Developer Mode or administrator rights. Otherwise they are copies: edits in VS Code or by `git config --global` do not reach the repo, and a `git pull` has no effect until setup runs again.
 - `scoop install` first updates Scoop and its buckets, also on a borrowed machine. It does not update the owner's apps.
-- An interrupted Scoop install leaves a partial `~\scoop` folder. Delete it and run again.
+- If the installation of Scoop itself was interrupted, a partial `~\scoop` folder blocks the next run. Delete it only if there is no `scoop` command and no `~\scoop\shims\scoop.ps1`: in a working Scoop, that folder holds the installed apps and their data.
 
 ## Add a tool
 

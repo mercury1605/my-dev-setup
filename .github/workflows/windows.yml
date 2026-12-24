@@ -87,6 +87,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $again = @($out -match '^(Installing |Adding Scoop bucket )')
           if ($again) { throw "The second run installed something: $($again -join '; ')" }
+          # Without this, a run that did nothing would pass as well.
+          foreach ($line in 'Already present:', '  git', '  vscode', '  postman') {
+            if ($out -notcontains $line) { throw "The second run did not report '$($line.Trim())' as present" }
+          }
 
       - name: Restore
         run: |
