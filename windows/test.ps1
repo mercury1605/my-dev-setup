@@ -958,9 +958,14 @@ Get-ChildItem -LiteralPath $backup | Remove-Item
 Add-Content -LiteralPath .\windows\lib.ps1 -Value 'function Get-LinkTarget { "C:\mds-none" }'
 & .\windows\apply-config.ps1 | ForEach-Object { "$($_.Name)=$($_.Status)" }
 "untouched=$(Same $git "$original\.gitconfig") $(@(Get-ChildItem -LiteralPath $backup -Filter 0-*).Count)"
+
+# A target without a drive letter is on the drive of the link, not of the current directory.
+. .\windows\lib.ps1
+function Read-Base64($Path) { $Path }
+"rooted=$(Read-LinkBase64 'Q:\a\link' '\b\file')"
 '@
         Assert-Lines $r 'locked=1', 'kept=1 True True', 'refused=0 True False', 'missing=0 True',
-            '.gitconfig=Failed', 'settings.json=Failed', 'keybindings.json=Installed', 'untouched=True 0'
+            '.gitconfig=Failed', 'settings.json=Failed', 'keybindings.json=Installed', 'untouched=True 0', 'rooted=Q:\b\file'
     }
     'config-symlink' = {
         $root = New-ConfigSandbox

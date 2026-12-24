@@ -105,6 +105,8 @@ function Get-LinkTarget([string]$Path) {
 
 # What a link at Path to Target shows; $null when the target does not exist.
 function Read-LinkBase64([string]$Path, [string]$Target) {
+    # "\dir\file" is on the drive of the link, not of the current directory.
+    if ($Target -match '^\\(?![\\?])') { $Target = [IO.Path]::GetPathRoot($Path).TrimEnd('\') + $Target }
     Read-Base64 ([IO.Path]::Combine([IO.Path]::GetDirectoryName($Path), $Target))
 }
 
