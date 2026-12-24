@@ -1,6 +1,8 @@
 param(
     [string]$Filter = '*',
-    [ValidateSet('both', 'powershell', 'pwsh')][string]$Shell = 'both'
+    [ValidateSet('both', 'powershell', 'pwsh')][string]$Shell = 'both',
+    # Internal: runs one scenario in this process, for Invoke-Pool.
+    [string]$Worker
 )
 $ErrorActionPreference = 'Stop'
 
@@ -275,10 +277,50 @@ $Scenarios = [ordered]@{
         $output = $child.Out.Result + $child.Err.Result
         Assert-True ($child.Process.ExitCode -ne 0) $output
         Assert-True ($output -match 'harness child' -and $output -notmatch 'no scenario') "guard did not fire: $output"
-        # The fan-out must mark its children. LastIndexOf skips the text of this check.
+        # A worker, and a scenario it runs, may start neither a pool nor a worker.
+        foreach ($case in @('worker', '-Filter nothing-*'), @('scenario', '-Filter nothing-*'), @('scenario', '-Worker nothing')) {
+            $info.Arguments = "-NoProfile -ExecutionPolicy Bypass -File `"$PSScriptRoot\test.ps1`" -Shell $Current $($case[1])"
+            $info.EnvironmentVariables['MDS_TEST_CHILD'] = $case[0]
+            $r = Wait-Child (Start-Child $info) 30
+            Assert-True ($r.Output -match 'harness child' -and $r.Output -notmatch 'no scenario|(?m)^(PASS|FAIL) ') "'$case' guard did not fire: $($r.Output)"
+        }
+        # The fan-out and the pool must mark their children. LastIndexOf skips the text of this check.
         $source = [IO.File]::ReadAllText("$PSScriptRoot\test.ps1")
         $fanOut = $source.Substring($source.LastIndexOf('$targets = @('))
-        Assert-True ($fanOut.Contains("`$info.EnvironmentVariables['MDS_TEST_CHILD'] = '1'")) 'fan-out does not mark its children'
+        foreach ($mark in '1', 'worker') {
+            Assert-True ($fanOut.Contains("`$info.EnvironmentVariables['MDS_TEST_CHILD'] = '$mark'")) "children are not marked '$mark'"
+        }
+    }
+    'harness-pool' = {
+        $root = New-Sandbox -Tools @()
+        # Fake workers, not harnesses. Each reports how many ran beside it.
+        Set-Content -LiteralPath "$root\worker.ps1" -Value @'
+param($Name, $Line)
+$mark = Join-Path $PSScriptRoot "run-$Name"
+Set-Content -LiteralPath $mark -Value 1
+Start-Sleep -Seconds 2
+"  running=$(@(Get-ChildItem -LiteralPath $PSScriptRoot -Filter run-*).Count)"
+Remove-Item -LiteralPath $mark
+if ($Name -eq 'hang') { "PASS $Line hang"; Start-Sleep -Seconds 60 }
+if ($Name -eq 'crash') { exit 3 }
+if ($Name -eq 'silent') { exit 0 }
+"PASS $Line $Name"
+if ($Name -eq 'liar') { exit 1 }
+'@
+        $names = 'hang', 'a', 'crash', 'b', 'silent', 'liar', 'c'
+        $out = @(Invoke-Pool $names {
+            param($name)
+            [Diagnostics.ProcessStartInfo]::new((Get-Process -Id $PID).Path, "-NoProfile -ExecutionPolicy Bypass -File `"$root\worker.ps1`" $name $Current")
+        } -Limit 3 -Seconds 15)
+        $text = $out -join "`n"
+        $results = @($out -match '^(PASS|FAIL|SKIP) ')
+        $wanted = 'FAIL hang', 'PASS a', 'FAIL crash', 'PASS b', 'FAIL silent', 'FAIL liar', 'PASS c' |
+            ForEach-Object { $_ -replace ' ', " $Current " }
+        Assert-Equal ($wanted -join ';') ($results -join ';') $text
+        Assert-True ($text -match 'TIMEOUT') $text
+        $running = @([regex]::Matches($text, 'running=(\d+)') | ForEach-Object { [int]$_.Groups[1].Value })
+        $most = ($running | Measure-Object -Maximum).Maximum
+        Assert-True ($most -ge 2 -and $most -le 3) "ran $most at once: $text"
     }
     'harness-asserts' = {
         foreach ($case in @(0, ''), @(@(), 'x'), @('x', @()), @('a', 'A')) {
@@ -506,6 +548,49 @@ function Start-Child([Diagnostics.ProcessStartInfo]$Info) {
     @{ Process = $process; Out = $process.StandardOutput.ReadToEndAsync(); Err = $process.StandardError.ReadToEndAsync() }
 }
 
+# Runs one process per name, at most $Limit at once. Each name gets exactly one
+# result, in the order of the names. A process that crashed, timed out or did not
+# report is a FAIL.
+function Invoke-Pool([string[]]$Names, [scriptblock]$NewInfo, [int]$Limit, [int]$Seconds) {
+    $running = @{}
+    $done = @{}
+    $next = 0
+    $printed = 0
+    while ($printed -lt $Names.Count) {
+        while ($next -lt $Names.Count -and $running.Count -lt $Limit) {
+            $child = Start-Child (& $NewInfo $Names[$next])
+            $child.Clock = [Diagnostics.Stopwatch]::StartNew()
+            $running[$next] = $child
+            $next++
+        }
+        $ready = @($running.Keys | Where-Object { $running[$_].Process.HasExited -or $running[$_].Clock.Elapsed.TotalSeconds -ge $Seconds })
+        if ($ready.Count -eq 0) { Start-Sleep -Milliseconds 100; continue }
+        foreach ($i in $ready) {
+            $child = $running[$i]
+            $running.Remove($i)
+            $result = Wait-Child $child ([Math]::Max(0, $Seconds - [int]$child.Clock.Elapsed.TotalSeconds))
+            $lines = @($result.Output -split '\r?\n' | Where-Object { $_ })
+            $verdict = @($lines -match "^(PASS|FAIL|SKIP) $Current $([regex]::Escape($Names[$i]))( \(|$)")
+            $code = if ($result.TimedOut) { -1 } else { $child.Process.ExitCode }
+            if ($verdict.Count -ne 1 -or $code -ne [int]($verdict[0] -like 'FAIL *')) {
+                $lines = @("FAIL $Current $($Names[$i])", "  worker exit code $code") + @($lines | ForEach-Object { "  $_" })
+            }
+            $done[$i] = $lines
+        }
+        while ($done.ContainsKey($printed)) { $done[$printed]; $printed++ }
+    }
+}
+
+if ($Worker) {
+    if ($env:MDS_TEST_CHILD -ne 'worker') { throw 'Refusing -Worker outside a pool: a harness child may not start one.' }
+    # Anything this scenario starts may neither fan out nor pool.
+    $env:MDS_TEST_CHILD = 'scenario'
+    $lines = @(Invoke-Scenario $Worker $Scenarios[$Worker])
+    $lines
+    if ($lines -match '^FAIL') { exit 1 }
+    exit 0
+}
+
 $targets = @(if ($Shell -eq 'both') { 'powershell', 'pwsh' } else { $Shell })
 if ($targets.Count -gt 1 -or $targets[0] -ne $Current) {
     # Independent of the comparison above: a harness child never starts another.
@@ -529,15 +614,25 @@ if ($targets.Count -gt 1 -or $targets[0] -ne $Current) {
     exit $exit
 }
 
+if ($env:MDS_TEST_CHILD -and $env:MDS_TEST_CHILD -ne '1') { throw 'Refusing to start a pool from a harness child (MDS_TEST_CHILD is set).' }
 $before = @(Get-RealState)
 $failed = $false
 $names = @($Scenarios.Keys | Where-Object { $_ -like $Filter })
 if (-not $names) { "FAIL $Current no scenario matches '$Filter'"; $failed = $true }
-foreach ($name in $names) {
-    $lines = @(Invoke-Scenario $name $Scenarios[$name])
-    $lines
-    if ($lines -match '^FAIL') { $failed = $true }
+$results = 0
+# 3 per shell, 6 with both shells: this machine is short on RAM.
+Invoke-Pool $names {
+    param($name)
+    $info = [Diagnostics.ProcessStartInfo]::new((Get-Process -Id $PID).Path)
+    $info.Arguments = "-NoProfile -ExecutionPolicy Bypass -File `"$PSCommandPath`" -Shell $Current -Worker $name"
+    $info.EnvironmentVariables['MDS_TEST_CHILD'] = 'worker'
+    $info
+} -Limit 3 -Seconds 150 | ForEach-Object {
+    $_
+    if ($_ -match '^(PASS|FAIL|SKIP) ') { $results++ }
+    if ($_ -match '^FAIL') { $failed = $true }
 }
+if ($results -ne $names.Count) { "FAIL $Current $results results for $($names.Count) scenarios"; $failed = $true }
 
 $changed = Compare-Object $before @(Get-RealState)
 if ($changed) {
