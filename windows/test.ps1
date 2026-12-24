@@ -2,7 +2,9 @@ param(
     [string]$Filter = '*',
     [ValidateSet('both', 'powershell', 'pwsh')][string]$Shell = 'both',
     # Internal: runs one scenario in this process, for Invoke-Pool.
-    [string]$Worker
+    [string]$Worker,
+    # Internal: the other shell's harness runs the hook scenarios.
+    [switch]$SkipHooks
 )
 $ErrorActionPreference = 'Stop'
 
@@ -619,6 +621,10 @@ exit 0
         Set-Content -LiteralPath "$root\.claude\hooks\probe.ps1" -Value @'
 $mark = Join-Path $PSScriptRoot "run-$PID"
 Set-Content -LiteralPath $mark -Value 1
+# On a loaded machine the second process can start late: wait for it, then stay
+# long enough for a third one to show up.
+$clock = [Diagnostics.Stopwatch]::StartNew()
+while (@(Get-ChildItem -LiteralPath $PSScriptRoot -Filter run-*).Count -lt 2 -and $clock.Elapsed.TotalSeconds -lt 30) { Start-Sleep -Milliseconds 100 }
 Start-Sleep -Seconds 3
 "running=$(@(Get-ChildItem -LiteralPath $PSScriptRoot -Filter run-*).Count)"
 Remove-Item -LiteralPath $mark
@@ -650,10 +656,14 @@ function Get-ItemProperty { [pscustomobject]@{ Publisher = 'no name' } }
         Assert-True ($r.Output -match '(?m)^empty=False\r?$') $r.Output
     }
     'detect-chrome' = {
-        $command = '. .\windows\lib.ps1; "chrome=$(Test-ToolInstalled -Tool (Read-PackageList -Path .\windows\packages.txt | Where-Object { $_.Name -eq ''googlechrome'' }))"'
-        foreach ($case in @('Google Chrome Canary', 'False'), @('Google Chrome', 'True')) {
-            $r = Invoke-Sandbox -Root (New-Sandbox) -Command $command -Env @{ FAKE_APPS = $case[0] }
-            Assert-True ($r.Output -match "(?m)^chrome=$($case[1])\r?$") "$($case[0]): $($r.Output)"
+        $command = @'
+. .\windows\lib.ps1
+$chrome = Read-PackageList -Path .\windows\packages.txt | Where-Object { $_.Name -eq 'googlechrome' }
+foreach ($app in 'Google Chrome Canary', 'Google Chrome') { $env:FAKE_APPS = $app; "$app=$(Test-ToolInstalled -Tool $chrome)" }
+'@
+        $r = Invoke-Sandbox -Root (New-Sandbox) -Command $command
+        foreach ($line in 'Google Chrome Canary=False', 'Google Chrome=True') {
+            Assert-True ($r.Output -match "(?m)^$line\r?$") "missing '$line' in:`n$($r.Output)"
         }
     }
     'detect-no-scoop' = {
@@ -755,11 +765,15 @@ $targets = @(if ($Shell -eq 'both') { 'powershell', 'pwsh' } else { $Shell })
 if ($targets.Count -gt 1 -or $targets[0] -ne $Current) {
     # Independent of the comparison above: a harness child never starts another.
     if ($env:MDS_TEST_CHILD) { throw 'Refusing to start a harness from a harness child (MDS_TEST_CHILD is set).' }
+    $hooksRun = $false
     $children = foreach ($target in $targets) {
         $command = Get-Command $target -ErrorAction SilentlyContinue
         if (-not $command) { Write-Host "SKIP $target *"; continue }
         $info = [Diagnostics.ProcessStartInfo]::new($command.Source)
         $info.Arguments = "-NoProfile -ExecutionPolicy Bypass -File `"$PSCommandPath`" -Shell $target -Filter `"$Filter`""
+        # Hooks always start through powershell.exe, so one harness is enough.
+        if ($hooksRun) { $info.Arguments += ' -SkipHooks' }
+        $hooksRun = $true
         # A PSModulePath from the other edition breaks module loading.
         $info.EnvironmentVariables.Remove('PSModulePath')
         $info.EnvironmentVariables['MDS_TEST_CHILD'] = '1'
@@ -778,10 +792,14 @@ if ($env:MDS_TEST_CHILD -and $env:MDS_TEST_CHILD -ne '1') { throw 'Refusing to s
 $before = @(Get-RealState)
 $failed = $false
 $names = @($Scenarios.Keys | Where-Object { $_ -like $Filter })
+# The longest one starts first, or everything else ends up waiting for it.
+$names = @($names -eq 'hook-guard') + @($names -ne 'hook-guard')
 if (-not $names) { "FAIL $Current no scenario matches '$Filter'"; $failed = $true }
-$results = 0
+$skipped = @(if ($SkipHooks) { $names | Where-Object { $_ -like 'hook-*' -or $_ -eq 'harness-hook-limit' } })
+$skipped | ForEach-Object { "SKIP $Current $_ (same check in either shell; the other one runs it)" }
+$results = $skipped.Count
 # 3 per shell, 6 with both shells: this machine is short on RAM.
-Invoke-Pool $names {
+Invoke-Pool @($names | Where-Object { $skipped -notcontains $_ }) {
     param($name)
     $info = [Diagnostics.ProcessStartInfo]::new((Get-Process -Id $PID).Path)
     $info.Arguments = "-NoProfile -ExecutionPolicy Bypass -File `"$PSCommandPath`" -Shell $Current -Worker $name"
