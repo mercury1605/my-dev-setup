@@ -515,6 +515,86 @@ wsl --status; "wsl=$LASTEXITCODE"
             Assert-True (Test-Path -LiteralPath "$Repo\.claude\hooks\$($case[2])") "$($case[2]) is missing"
         }
     }
+    'list-parses' = {
+        $command = '. .\windows\lib.ps1; $l = @(Read-PackageList -Path .\windows\packages.txt); "count=$($l.Count) first=$($l[0].Package) unique=$(@($l.Name | Sort-Object -Unique).Count)"; $l | ForEach-Object { "[$($_.Package)|$($_.Name)|$($_.Command)|$($_.App)]" }'
+        $r = Invoke-Sandbox -Root (New-Sandbox) -Command $command
+        Assert-Equal 0 $r.ExitCode $r.Output
+        foreach ($line in 'count=17 first=main/git unique=17', '[extras/vscode|vscode|code|Microsoft Visual Studio Code*]',
+            '[extras/postman|postman||Postman*]', '[nerd-fonts/JetBrainsMono-NF|JetBrainsMono-NF||]') {
+            Assert-True ($r.Output -match "(?m)^$([regex]::Escape($line))\r?$") "missing '$line' in:`n$($r.Output)"
+        }
+    }
+    'list-bad-line' = {
+        $root = New-Sandbox
+        $command = @'
+. .\windows\lib.ps1
+foreach ($bad in 'main/git git', 'main/git | git', 'git | git |', 'main/git | git | | x', '/git | |') {
+    Set-Content -LiteralPath .\list.txt -Value '# head', $bad
+    try { $null = Read-PackageList -Path .\list.txt; "accepted: $bad" } catch { $_.Exception.Message }
+}
+'@
+        $r = Invoke-Sandbox -Root $root -Command $command
+        foreach ($bad in 'main/git git', 'main/git | git', 'git | git |', 'main/git | git | | x', '/git | |') {
+            Assert-True ($r.Output -match "(?m)^$([regex]::Escape("packages.txt line 2: $bad"))\r?$") "'$bad': $($r.Output)"
+        }
+    }
+    'detect-tool' = {
+        $root = New-Sandbox
+        $command = @'
+$ErrorActionPreference = 'Stop'
+. .\windows\lib.ps1
+function Probe($Label, $Name, $Command, $App) {
+    "$Label=$(Test-ToolInstalled -Tool ([pscustomobject]@{ Name = $Name; Command = $Command; App = $App }))"
+}
+$apps = "$HOME\scoop\apps"
+$null = New-Item -ItemType Directory -Force "$apps\done\current", "$apps\half\current", "$HOME\AppData\Local\Microsoft\WindowsApps", "$HOME\py"
+Set-Content -LiteralPath "$apps\done\current\install.json" -Value '{}'
+Set-Content -LiteralPath "$HOME\AppData\Local\Microsoft\WindowsApps\python.exe" -Value ''
+$env:PATH += ";$HOME\AppData\Local\Microsoft\WindowsApps"
+Probe scoop done '' ''
+Probe half half '' ''
+Probe command x git ''
+Probe no-command x mds-none ''
+Probe app postman '' 'Postman*'
+Probe other-app x mds-none 'DBeaver*'
+Probe nothing x '' ''
+function mds-function { }
+Probe function x mds-function ''
+Probe stub python python ''
+Set-Content -LiteralPath "$HOME\py\python.exe" -Value ''
+$env:PATH += ";$HOME\py"
+Probe real python python ''
+function Get-ItemProperty { $args | ForEach-Object { $_ } | Where-Object { "$_" -like 'HK*' } | ForEach-Object { Write-Host "key=$_" } }
+Probe keys x '' 'x'
+'@
+        $r = Invoke-Sandbox -Root $root -Command $command -Env @{ FAKE_APPS = 'Postman x64 12.36.1' }
+        Assert-Equal 0 $r.ExitCode $r.Output
+        $uninstall = 'Microsoft\Windows\CurrentVersion\Uninstall\*'
+        foreach ($line in 'scoop=True', 'half=False', 'command=True', 'no-command=False', 'app=True', 'other-app=False', 'nothing=False',
+            'function=False', 'stub=False', 'real=True', "key=HKLM:\SOFTWARE\$uninstall", "key=HKLM:\SOFTWARE\WOW6432Node\$uninstall", "key=HKCU:\SOFTWARE\$uninstall") {
+            Assert-True ($r.Output -match "(?m)^$([regex]::Escape($line))\r?$") "missing '$line' in:`n$($r.Output)"
+        }
+    }
+    'detect-helpers' = {
+        $root = New-Sandbox
+        $command = @'
+$ErrorActionPreference = 'Stop'
+. .\windows\lib.ps1
+"root=$(Get-ScoopRoot)"
+$env:SCOOP = 'X:\elsewhere'; "root=$(Get-ScoopRoot)"; $env:SCOOP = ''
+$code = Invoke-Scoop -Arguments 'bucket', 'add', 'extras'; "add=$code $($code.GetType().Name)"
+$code = Invoke-Scoop -Arguments 'bucket', 'add', 'extras'; "again=$code"
+$x = New-Result -Name git -Status Failed -Detail 'exit 1'; "result=$($x.Name),$($x.Status),$($x.Detail)"
+try { New-Result -Name git -Status Broken; 'status=accepted' } catch { 'status=refused' }
+exit 0
+'@
+        $r = Invoke-Sandbox -Root $root -Command $command
+        Assert-Equal 0 $r.ExitCode $r.Output
+        foreach ($line in "root=$root\home\scoop", 'root=X:\elsewhere', 'add=0 Int32', 'again=2', 'result=git,Failed,exit 1', 'status=refused') {
+            Assert-True ($r.Output -match "(?m)^$([regex]::Escape($line))\r?$") "missing '$line' in:`n$($r.Output)"
+        }
+        Assert-True ($r.Calls -contains 'scoop bucket add extras') ($r.Calls -join "`n")
+    }
     'scripts-parse' = {
         $files = Get-ChildItem -LiteralPath $Repo -Recurse -Force -Filter *.ps1 |
             Where-Object { $_.FullName.Substring($Repo.Length) -notmatch '^\\(\.git|\.superpowers)\\' }
