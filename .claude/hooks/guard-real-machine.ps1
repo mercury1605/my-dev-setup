@@ -11,7 +11,7 @@ $RunsScript = 'This runs a setup script on the real machine.'
 $Installs = 'This changes the software installed on the real machine.'
 $RunsDownload = 'This runs downloaded or setup code on the real machine.'
 
-function Get-Bare([string]$Token) { $Token -replace '^(["''])(.*)\1$', '$2' }
+function Get-Bare([string]$Token) { $Token -replace '(?s)^(["''])(.*)\1$', '$2' }
 
 # Joins continued lines and drops heredoc and here-string bodies, unless a shell reads them.
 function Get-Code([string]$Text) {
@@ -46,12 +46,13 @@ function Get-Commands([string]$Text) {
 # Returns why the command is denied, or nothing.
 function Test-Words([string[]]$Words, [bool]$Invoked) {
     # Skip what can stand in front of a command: keywords, assignments, wrappers and their options.
-    $wrapped = $false
+    $wrapped = $xargs = $false
     for ($i = 0; $i -lt $Words.Count; $i++) {
         $word = $Words[$i]
         if ($word -match '^[&.]$') { $Invoked = $true }
         elseif ($word -match '^\$[\w:.]+\+?=(.+)$') { $Words[$i] = $Matches[1]; $i-- }
-        elseif ($word -match '^(env|time|timeout|nohup|sudo|exec|xargs)$') { $wrapped = $true }
+        elseif ($word -match '^(env|time|timeout|nohup|sudo|exec|xargs)$') { $wrapped = $true; $xargs = $word -eq 'xargs' }
+        elseif ($xargs -and $word -cmatch '^-[adI]$') { $i++ }
         elseif (-not ($word -match '^(do|then|else|elif|if|while|until|!|\+?=|\$[\w:.]+(\+?=)?|[A-Za-z_]\w*\+?=.*)$' -or
                 ($wrapped -and $word -match '^(-.*|\d+[smhd]?)$'))) { break }
     }
@@ -99,7 +100,7 @@ function Test-Command([string]$Text) {
     $heads = $script:Heads
     $script:Heads = $outer
     if (($heads -match '^(iex|Invoke-Expression)$') -and $Text -match "(?<![\w-])($Download)(?![\w-])|DownloadString|$Script") { return $RunsDownload }
-    if (($heads -match "^($Download)$") -and ($heads -match '\.ps1$')) { return $RunsDownload }
+    if (($heads -match "^($Download)$") -and ($heads -match '(?<!(^|[\\/])test)\.ps1$')) { return $RunsDownload }
 }
 
 try {
