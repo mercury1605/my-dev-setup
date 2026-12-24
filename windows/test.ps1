@@ -1043,14 +1043,14 @@ if (-not $names) { "FAIL $Current no scenario matches '$Filter'"; $failed = $tru
 $skipped = @(if ($SkipHooks) { $names | Where-Object { $_ -like 'hook-*' -or $_ -eq 'harness-hook-limit' } })
 $skipped | ForEach-Object { "SKIP $Current $_ (same check in either shell; the other one runs it)" }
 $results = $skipped.Count
-# 3 per shell, 6 with both shells: this machine is short on RAM.
+# 4 per shell, 8 with both shells: this machine is short on RAM.
 Invoke-Pool @($names | Where-Object { $skipped -notcontains $_ }) {
     param($name)
     $info = [Diagnostics.ProcessStartInfo]::new((Get-Process -Id $PID).Path)
     $info.Arguments = "-NoProfile -ExecutionPolicy Bypass -File `"$PSCommandPath`" -Shell $Current -Worker $name"
     $info.EnvironmentVariables['MDS_TEST_CHILD'] = 'worker'
     $info
-} -Limit 3 -Seconds 150 | ForEach-Object {
+} -Limit 4 -Seconds 150 | ForEach-Object {
     $_
     if ($_ -match '^(PASS|FAIL|SKIP) ') { $results++ }
     if ($_ -match '^FAIL') { $failed = $true }
