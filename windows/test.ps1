@@ -1039,7 +1039,7 @@ Link $git "$HOME\gone"
         }
         Assert-True (Test-Path -LiteralPath "$Repo\vscode\keybindings.json") 'keybindings.json is missing'
 
-        Assert-True (-not [IO.File]::ReadAllText("$Repo\git\.gitconfig").Contains('private.example')) '.gitconfig names a private server'
+        Assert-True ([IO.File]::ReadAllText("$Repo\git\.gitconfig") -notmatch '(?im)^\s*\[\s*credential[\s."]') '.gitconfig has per-host credentials'
         foreach ($case in @('user.name', 'ThuyNguyen'), @('core.autocrlf', 'true'), @('init.defaultBranch', 'main'),
             @('credential.helper', 'manager'), @('alias.cl', 'clone'), @('alias.st', 'status'), @('alias.co', 'checkout'),
             @('alias.ci', 'commit'), @('alias.br', 'branch')) {
