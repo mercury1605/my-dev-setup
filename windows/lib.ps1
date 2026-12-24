@@ -94,16 +94,31 @@ function Read-Base64([string]$Path) {
     catch [IO.FileNotFoundException], [IO.DirectoryNotFoundException] { return $null }
 }
 
-# The absolute target of a symlink, $null for anything else.
+# The target of a symlink as it is stored, maybe relative; $null for anything else.
 function Get-LinkTarget([string]$Path) {
     $item = Get-Item -LiteralPath $Path -Force
     if ($item.LinkType -ne 'SymbolicLink') { return $null }
     $target = @($item.Target)[0]
     if (-not $target) { throw "Cannot read the target of the link $Path" }
-    [IO.Path]::GetFullPath([IO.Path]::Combine([IO.Path]::GetDirectoryName($Path), $target))
+    $target
+}
+
+# What a link at Path to Target shows; $null when the target does not exist.
+function Read-LinkBase64([string]$Path, [string]$Target) {
+    Read-Base64 ([IO.Path]::Combine([IO.Path]::GetDirectoryName($Path), $Target))
 }
 
 function New-FileLink([string]$Path, [string]$Target) {
+    if ($Target -notmatch '^(\w:\\|\\\\)') {
+        # New-Item in 5.1 makes a relative target absolute. Delayed expansion (!) keeps
+        # cmd from interpreting characters such as % and & in the paths.
+        $env:MDS_LINK = "`"$Path`""
+        $env:MDS_TARGET = "`"$Target`""
+        try { $output = cmd /d /v:on /c 'mklink !MDS_LINK! !MDS_TARGET!' 2>&1 }
+        finally { $env:MDS_LINK = $env:MDS_TARGET = $null }
+        if ($LASTEXITCODE -ne 0) { throw "mklink: $output" }
+        return
+    }
     # Only 5.1 expands wildcards in -Target.
     if ($PSVersionTable.PSEdition -ne 'Core') { $Target = [WildcardPattern]::Escape($Target) }
     $null = New-Item -ItemType SymbolicLink -Path $Path -Target $Target -ErrorAction Stop
@@ -140,11 +155,14 @@ function Save-Copy([string]$Path, [switch]$Original) {
     $name
 }
 
+# Without backup.json, a failed swap left the list as .old, or complete as .tmp.
 function Get-BackupEntries {
-    $file = "$(Get-BackupDir)\backup.json"
-    if (-not (Test-FileExists $file)) { return }
+    $json = "$(Get-BackupDir)\backup.json"
+    $file = $json, "$json.old", "$json.tmp" | Where-Object { Test-FileExists $_ } | Select-Object -First 1
+    if (-not $file) { return }
+    $text = [IO.File]::ReadAllText($file)
     try {
-        $state = [IO.File]::ReadAllText($file) | ConvertFrom-Json
+        $state = $text | ConvertFrom-Json
         if ($null -eq $state.files) { throw 'it has no list of files' }
         foreach ($entry in $state.files) {
             # A missing "backup" must not pass for null, which means: delete the file.
@@ -153,17 +171,29 @@ function Get-BackupEntries {
             }
             if (-not $entry.path -or $entry.backup -ceq '' -or ($entry.link -and -not $entry.backup)) { throw 'an entry has an empty value' }
         }
-    } catch { throw "Cannot read $file, so no config was changed: $($_.Exception.Message)" }
+    } catch {
+        # Cut short during the very first write, so nothing had been replaced yet.
+        if ($file -eq "$json.tmp") { return }
+        throw "Cannot use ${file}: $($_.Exception.Message)"
+    }
+    # The next write starts with a new .tmp, which may be the only list.
+    if ($file -ne $json) { [IO.File]::Move($file, $json) }
     $state.files
 }
 
 function Save-BackupEntries([object[]]$Entries) {
     $file = "$(Get-BackupDir)\backup.json"
-    if (-not $Entries) { [IO.File]::Delete($file); return }
+    if (-not $Entries) {
+        # backup.json goes last: without it, the others would count as the list.
+        "$file.tmp", "$file.old", $file | ForEach-Object { [IO.File]::Delete($_) }
+        return
+    }
     $bytes = [Text.Encoding]::UTF8.GetBytes(([pscustomobject]@{ files = $Entries } | ConvertTo-Json -Depth 5))
     $stream = [IO.File]::Create("$file.tmp")
     try { $stream.Write($bytes, 0, $bytes.Length); $stream.Flush($true) } finally { $stream.Dispose() }
-    if (Test-FileExists $file) { [IO.File]::Replace("$file.tmp", $file, [NullString]::Value) } else { [IO.File]::Move("$file.tmp", $file) }
+    # A failed Replace without a backup name can lose both the old and the new file.
+    if (Test-FileExists $file) { [IO.File]::Replace("$file.tmp", $file, "$file.old") } else { [IO.File]::Move("$file.tmp", $file) }
+    [IO.File]::Delete("$file.old")
 }
 
 # Replaces Destination by a link to Source, or a copy. At every point the owner's
@@ -183,6 +213,9 @@ function Install-ConfigFile {
         if ($exists) {
             if ($null -eq $current) { throw "$Destination is a link to a missing file, so it cannot be backed up" }
             $entry.link = Get-LinkTarget $Destination
+            if ($entry.link -and (Read-LinkBase64 $Destination $entry.link) -cne $current) {
+                throw "$Destination does not show the content of its target $($entry.link)"
+            }
             $entry.backup = Save-Copy $Destination -Original
         }
         $null = [IO.Directory]::CreateDirectory((Get-BackupDir))
@@ -212,6 +245,8 @@ function Restore-ConfigFile([Parameter(Mandatory)]$Entry) {
         # Already back. A link must also still lead to the content, or the backup is the last copy.
         if ($exists -and (Get-LinkTarget $path) -eq $Entry.link -and (Read-Base64 $path) -ceq $wanted) { return }
     }
+    # Read before anything is removed: a locked target must fail here, for a later retry.
+    $target = if ($Entry.link) { Read-LinkBase64 $path $Entry.link }
     if ($exists) {
         # What the owner wrote after setup is theirs too.
         $current = Read-Base64 $path
@@ -224,7 +259,6 @@ function Restore-ConfigFile([Parameter(Mandatory)]$Entry) {
     $null = [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($path))
     if ($Entry.link) {
         try {
-            $target = Read-Base64 $Entry.link
             if ($null -eq $target) { throw 'the target is missing' }
             # The target changed since setup: keep what the owner had then as well.
             if ($target -cne $wanted) { $null = Save-Copy $original }
@@ -236,18 +270,25 @@ function Restore-ConfigFile([Parameter(Mandatory)]$Entry) {
     Copy-Verified $original $path
 }
 
-# Returns the paths that could not be restored. They stay in backup.json for the next run.
+# Returns the paths that could not be restored. They stay in backup.json for the next
+# run, and so does a file that is back but could not be removed from it.
 function Restore-ConfigFiles {
     $ErrorActionPreference = 'Stop'
     $entries = @(Get-BackupEntries)
     foreach ($entry in $entries) {
         try {
             Restore-ConfigFile $entry
-            $entries = @($entries | Where-Object { $_.path -ne $entry.path })
-            Save-BackupEntries $entries
         } catch {
             Write-Host "Could not restore $($entry.path): $($_.Exception.Message)"
             $entry.path
+            continue
+        }
+        try {
+            $left = @($entries | Where-Object { $_.path -ne $entry.path })
+            Save-BackupEntries $left
+            $entries = $left
+        } catch {
+            Write-Host "$($entry.path) is back, but backup.json could not be updated: $($_.Exception.Message)"
             continue
         }
         # Only now is the original back in place and no longer needed here.

@@ -5,6 +5,7 @@ $ErrorActionPreference = 'Stop'
 try {
     $count = @(Get-BackupEntries).Count
     $failed = @(Restore-ConfigFiles)
+    $left = @(Get-BackupEntries).Count
 } catch {
     Write-Host $_.Exception.Message
     exit 1
@@ -28,8 +29,11 @@ Installed tools stay. Before handing the machine back, sign out of your accounts
 '@
 
 if ($failed) {
-    Write-Host "`nNot restored, run this script again:"
+    Write-Host "`nNot restored:"
     $failed | ForEach-Object { Write-Host "  $_" }
+}
+if ($failed -or $left) {
+    Write-Host "`nNot finished, run this script again."
     exit 1
 }
 exit 0

@@ -867,6 +867,101 @@ $null = & .\windows\restore.ps1 6>&1; "unlocked=$LASTEXITCODE $(Same $settings "
 '@
         Assert-Lines $r 'Nothing to restore', 'restore=0', 'original=True'
     }
+    'config-state-recovery' = {
+        # A failed swap of backup.json leaves the list under another name.
+        $r = Invoke-Config (New-ConfigSandbox) @'
+foreach ($name in 'backup.json.old', 'backup.json.tmp') {
+    foreach ($again in $false, $true) {
+        $null = & .\windows\apply-config.ps1
+        Move-Item -LiteralPath "$backup\backup.json" "$backup\$name"
+        # The recovered list must be back in place before anything writes a new .tmp.
+        if ($again) { $null = & .\windows\apply-config.ps1; "$name moved=$(Test-Path -LiteralPath "$backup\backup.json")" }
+        $null = & .\windows\restore.ps1 6>&1
+        "$name $again=$LASTEXITCODE $((Same $git "$original\.gitconfig") -and (Same $settings "$original\settings.json")) $(@(Get-ChildItem -LiteralPath $backup).Count)"
+        Copy-Item -LiteralPath "$original\.gitconfig" $git -Force
+        Copy-Item -LiteralPath "$original\settings.json" $settings -Force
+        Get-ChildItem -LiteralPath $backup | Remove-Item
+    }
+}
+# An older list must not hide that the current one is unreadable.
+[IO.File]::WriteAllText("$backup\backup.json.old", '{ "files": [')
+$out = & .\windows\restore.ps1 6>&1 | Out-String; "bad-old=$LASTEXITCODE $($out.Contains("$backup\backup.json.old"))"
+'@
+        Assert-Lines $r 'backup.json.old False=0 True 0', 'backup.json.old True=0 True 0',
+            'backup.json.tmp False=0 True 0', 'backup.json.tmp True=0 True 0',
+            'backup.json.old moved=True', 'backup.json.tmp moved=True', 'bad-old=1 True'
+    }
+    'config-state-swap' = {
+        $r = Invoke-Config (New-ConfigSandbox) @'
+# Fails the first swap the way ReplaceFile documents it: without a backup name the
+# old file is gone (1176), with one it is left under that name (1177).
+$lib = (Get-Item .\windows\lib.ps1).FullName
+$text = [IO.File]::ReadAllText($lib)
+$patched = $text -replace '\[IO\.File\]::Replace\((.+?), (.+?), (.+?)\)', 'Invoke-Swap $1 $2 $3'
+"patched=$($patched -cne $text)"
+[IO.File]::WriteAllText($lib, $patched)
+$global:Swaps = 0
+function Invoke-Swap($New, $File, $Old) {
+    if ($global:Swaps++) { [IO.File]::Replace($New, $File, $(if ($Old -like '*.old') { $Old } else { [NullString]::Value })); return }
+    if ($Old -like '*.old') { Move-Item -LiteralPath $File $Old } else { [IO.File]::Delete($File) }
+    throw 'swap failed'
+}
+& .\windows\apply-config.ps1 | ForEach-Object { "$($_.Name)=$($_.Status) $($_.Detail)" }
+"apply=$LASTEXITCODE $(Same $settings "$original\settings.json")"
+# The same during a restore: the first file is back but stays listed, though later writes work.
+$global:Swaps = 0
+$null = & .\windows\restore.ps1 6>&1; "listed=$LASTEXITCODE $(Same $git "$original\.gitconfig")"
+[IO.File]::WriteAllText($lib, $text)
+$null = & .\windows\restore.ps1 6>&1
+# Copied just before the swap failed, so it was never listed.
+"stray=$((Get-ChildItem -LiteralPath $backup).Name -join ',') $(Same "$backup\0-settings.json" "$original\settings.json")"
+"restore=$LASTEXITCODE $((Same $git "$original\.gitconfig") -and (Same $settings "$original\settings.json")) $(Test-Path -LiteralPath "$user\keybindings.json")"
+
+# The files are back but backup.json cannot be updated: say so, and ask for another run.
+$null = & .\windows\apply-config.ps1
+$lock = [IO.File]::Open("$backup\backup.json", 'Open', 'Read', 'Read')
+$out = & .\windows\restore.ps1 6>&1 | Out-String
+"locked=$LASTEXITCODE $((Same $git "$original\.gitconfig") -and (Same $settings "$original\settings.json"))"
+"messages=$($out.Contains('Restored 3 of 3')) $($out.Contains('Could not restore')) $($out.Contains('Not restored')) $([regex]::Matches($out, 'is back, but').Count)"
+$lock.Dispose()
+$null = & .\windows\restore.ps1 6>&1; "unlocked=$LASTEXITCODE $(Same $git "$original\.gitconfig") $(Test-Path -LiteralPath "$backup\backup.json")"
+'@
+        Assert-Lines $r 'patched=True', '.gitconfig=Installed ', 'settings.json=Failed swap failed', 'keybindings.json=Installed ', 'apply=1 True',
+            'listed=1 True', 'stray=0-settings.json True', 'restore=0 True False', 'locked=1 True', 'messages=True False False 3', 'unlocked=0 True False'
+    }
+    'config-link-target' = {
+        # A recorded link needs no symlink privilege until it is created again.
+        $r = Invoke-Config (New-ConfigSandbox) @'
+$dotfile = "$HOME\dotfiles\gitconfig"
+$null = New-Item -ItemType Directory "$HOME\dotfiles"
+Copy-Item -LiteralPath "$original\.gitconfig" $dotfile
+function Set-Link($Target) {
+    $state = [IO.File]::ReadAllText("$backup\backup.json") | ConvertFrom-Json
+    $state.files[0].link = $Target
+    [IO.File]::WriteAllText("$backup\backup.json", ($state | ConvertTo-Json -Depth 5))
+}
+$null = & .\windows\apply-config.ps1
+Set-Link $dotfile
+$lock = [IO.File]::Open($dotfile, 'Open', 'Read', 'None')
+$null = & .\windows\restore.ps1 6>&1; "locked=$LASTEXITCODE"
+$lock.Dispose()
+$left = @(if (Test-Path -LiteralPath "$backup\backup.json") { ([IO.File]::ReadAllText("$backup\backup.json") | ConvertFrom-Json).files })
+"kept=$($left.Count) $($left[0].link -eq $dotfile) $(Same $git .\git\.gitconfig)"
+$null = & .\windows\restore.ps1 6>&1; "refused=$LASTEXITCODE $(Same $git "$original\.gitconfig") $(Test-Path -LiteralPath "$backup\backup.json")"
+
+$null = & .\windows\apply-config.ps1
+Set-Link '..\gone\gitconfig'
+$null = & .\windows\restore.ps1 6>&1; "missing=$LASTEXITCODE $(Same $git "$original\.gitconfig")"
+
+# A target that was read wrongly must not be recorded.
+Get-ChildItem -LiteralPath $backup | Remove-Item
+Add-Content -LiteralPath .\windows\lib.ps1 -Value 'function Get-LinkTarget { "C:\mds-none" }'
+& .\windows\apply-config.ps1 | ForEach-Object { "$($_.Name)=$($_.Status)" }
+"untouched=$(Same $git "$original\.gitconfig") $(@(Get-ChildItem -LiteralPath $backup -Filter 0-*).Count)"
+'@
+        Assert-Lines $r 'locked=1', 'kept=1 True True', 'refused=0 True False', 'missing=0 True',
+            '.gitconfig=Failed', 'settings.json=Failed', 'keybindings.json=Installed', 'untouched=True 0'
+    }
     'config-symlink' = {
         $root = New-ConfigSandbox
         try { $null = New-Item -ItemType SymbolicLink -Path "$root\probe" -Target "$root\home-name" }
@@ -892,7 +987,7 @@ $null = & .\windows\apply-config.ps1; "apply=$LASTEXITCODE"
 Link $git "$HOME\gone"
 $null = & .\windows\apply-config.ps1; "again=$LASTEXITCODE $(Same $git .\git\.gitconfig)"
 $null = & .\windows\restore.ps1 6>&1; "restore=$LASTEXITCODE"
-"relinked=$((Target $git) -eq "$dotfiles\.gitconfig") $((Target $settings) -eq "$dotfiles\settings.json")"
+"relinked=$((Target $git) -eq "$dotfiles\.gitconfig") $((Target $settings) -ceq '..\..\..\..\dotfiles\settings.json')"
 "dotfiles-after=$(Dotfiles) $(Same .\git\.gitconfig "$env:FAKE_ROOT\repo-gitconfig")"
 "backup-files=$(@(Get-ChildItem -LiteralPath $backup).Count)"
 

@@ -58,3 +58,11 @@ function New-Item {
     }
     Microsoft.PowerShell.Management\New-Item @args
 }
+
+function cmd {
+    if ($env:FAKE_NO_SYMLINK -eq '1' -and "$args" -match 'mklink') {
+        $global:LASTEXITCODE = 1
+        return 'You do not have sufficient privilege to perform this operation.'
+    }
+    & "$env:WINDIR\System32\cmd.exe" @args
+}
