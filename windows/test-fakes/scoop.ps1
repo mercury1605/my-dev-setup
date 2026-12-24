@@ -6,6 +6,9 @@ $fail = "$env:FAKE_FAIL" -split ';'
 if ($args[0] -eq 'install') {
     foreach ($package in $args | Select-Object -Skip 1 | Where-Object { $_ -notlike '-*' }) {
         if ($fail -contains $package) { exit 1 }
+        # Real Scoop can exit 0 after a failed install.
+        if ($fail -contains "silent:$package") { continue }
+        if ($fail -contains "throw:$package") { throw "cannot download $package" }
         $bucket, $name = if ($package -like '*/*') { $package -split '/' } else { 'main', $package }
         if ($bucket -ne 'main' -and -not (Test-Path -LiteralPath "$root\buckets\$bucket")) { exit 1 }
         $current = "$root\apps\$name\current"

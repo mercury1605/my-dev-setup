@@ -1046,6 +1046,116 @@ Link $git "$HOME\gone"
             Assert-Equal $case[1] (git config --file "$Repo\git\.gitconfig" --get $case[0]) $case[0]
         }
     }
+    'install-fresh' = {
+        $root = New-Sandbox -Tools winget, wsl
+        $command = @'
+& .\windows\install-packages.ps1 | ForEach-Object { "R $($_.Name)=$($_.Status)" }
+"exit=$LASTEXITCODE"
+"installers=$(@(Get-ChildItem -LiteralPath $env:TEMP -Filter scoop-*.ps1).Count)"
+'@
+        $r = Invoke-Sandbox -Root $root -Command $command
+        Assert-Lines $r 'exit=0', 'installers=0', 'Installing Scoop...', 'Installing git...', 'Installing JetBrainsMono-NF...'
+        Assert-Equal 17 @([regex]::Matches($r.Output, '(?m)^R [\w-]+=Installed\r?$')).Count $r.Output
+        Assert-Equal 17 @([regex]::Matches($r.Output, '(?m)^R ')).Count "only results in the pipeline: $($r.Output)"
+        $calls = $r.Calls -join "`n"
+        Assert-Equal 17 @($r.Calls -like 'scoop install *').Count $calls
+        Assert-True ($r.Calls -contains 'Set-ExecutionPolicy RemoteSigned CurrentUser') $calls
+        foreach ($bucket in 'java', 'extras', 'nerd-fonts') { Assert-True ($r.Calls -contains "scoop bucket add $bucket") $calls }
+        $git = [array]::IndexOf($r.Calls, 'scoop install main/git')
+        $first = [array]::IndexOf($r.Calls, @($r.Calls -like 'scoop bucket add *')[0])
+        Assert-True ($git -ge 0 -and $git -lt $first) "git must come before the buckets: $calls"
+    }
+    'install-partial' = {
+        # Present tools, three ways for a package to fail and a bucket that fails.
+        $command = @'
+& .\windows\install-packages.ps1 | ForEach-Object { "R $($_.Name)=$($_.Status) $($_.Detail)" }
+"exit=$LASTEXITCODE"
+'@
+        $r = Invoke-Sandbox -Root (New-Sandbox) -Command $command -Env @{
+            FAKE_APPS = 'Google Chrome;Postman x64 12.36.1'
+            FAKE_FAIL = 'main/maven;silent:main/gh;throw:main/codex;java'
+        }
+        Assert-Lines $r 'exit=1', 'R git=Present ', 'R googlechrome=Present ', 'R postman=Present ', 'R gradle=Installed ', 'R vscode=Present ', 'R idea=Installed '
+        foreach ($name in 'java', 'temurin21-jdk', 'maven', 'gh', 'codex') {
+            Assert-True ($r.Output -match "(?m)^R $name=Failed \S") "$name must fail: $($r.Output)"
+        }
+        $calls = $r.Calls -join "`n"
+        Assert-True ($calls -notmatch 'install \S*(git|googlechrome|postman)(\r?\n|$)') "present tools were installed: $calls"
+    }
+    'install-required' = {
+        $command = @'
+& .\windows\install-packages.ps1 | ForEach-Object { "R $($_.Name)=$($_.Status)" }
+'continued'
+'@
+        $r = Invoke-Sandbox -Root (New-Sandbox -Tools scoop) -Command $command -Env @{ FAKE_FAIL = 'main/git' }
+        Assert-True ($r.ExitCode -ne 0 -and $r.Output -notmatch '(?m)^continued') "no Git must stop: $($r.Output)"
+        Assert-True ($r.Output -match 'Git is required') $r.Output
+        Assert-Equal 'scoop install main/git' ($r.Calls -join ';') 'nothing after Git'
+
+        # Set-ExecutionPolicy throws and changes nothing: a warning, then the installer.
+        $root = New-Sandbox -Tools @()
+        $command = "function Set-ExecutionPolicy { throw 'policy is locked' }`n" + @'
+try { & .\windows\install-packages.ps1 } catch { "error=$($_.Exception.Message)" }
+"installers=$(@(Get-ChildItem -LiteralPath $env:TEMP -Filter scoop-*.ps1).Count)"
+'@
+        $r = Invoke-Sandbox -Root $root -Command $command -Env @{ FAKE_FAIL = 'scoop-installer' }
+        Assert-Lines $r 'error=The Scoop installer exited with 1', 'installers=0'
+        Assert-True ($r.Output -match 'policy is locked') "policy failure must be reported: $($r.Output)"
+        Assert-True (-not @($r.Calls -like 'scoop install *')) ($r.Calls -join "`n")
+    }
+    'docker-blocked' = {
+        $command = @'
+function Run { & .\windows\install-docker.ps1 | ForEach-Object { "R $($_.Name)=$($_.Status) $($_.Detail)" }; "exit=$LASTEXITCODE" }
+Run
+$env:FAKE_NO_WSL = ''
+Run
+'@
+        $r = Invoke-Sandbox -Root (New-Sandbox -Tools @()) -Command $command -Env @{ FAKE_NO_WSL = '1' }
+        Assert-Lines $r "R docker=Failed Run 'wsl --install' as Administrator, restart, then run setup again",
+            'R docker=Failed winget is missing. Install Docker Desktop from https://www.docker.com/products/docker-desktop/', 'exit=1'
+        Assert-Equal 'wsl --status;wsl --status' ($r.Calls -join ';') 'calls'
+    }
+    'docker-installs' = {
+        $command = @'
+function Run { & .\windows\install-docker.ps1 | ForEach-Object { "R $($_.Name)=$($_.Status)" }; "exit=$LASTEXITCODE" }
+Run
+$env:FAKE_FAIL = ''
+Run
+Run
+'@
+        $r = Invoke-Sandbox -Root (New-Sandbox) -Command $command -Env @{ FAKE_FAIL = 'Docker.DockerDesktop' }
+        $results = @($r.Output -split '\r?\n' -match '^(R |exit=)')
+        Assert-Equal 'R docker=Failed;exit=1;R docker=Installed;exit=0;R docker=Present;exit=0' ($results -join ';') $r.Output
+        $wanted = 'winget install --id Docker.DockerDesktop -e --source winget --accept-package-agreements --accept-source-agreements --disable-interactivity'
+        Assert-Equal "$wanted;$wanted" (@($r.Calls -like 'winget *') -join ';') 'winget calls'
+    }
+    'extensions-partial' = {
+        $root = New-Sandbox
+        Set-Content -LiteralPath "$root\extensions" -Value 'VSCodeVim.Vim'
+        $command = @'
+function Run($Label) { & .\windows\install-vscode-extensions.ps1 | ForEach-Object { "$Label $($_.Name)=$($_.Status)" }; "$Label exit=$LASTEXITCODE" }
+Run first
+$env:FAKE_FAIL = ''
+Run second
+# Without code on PATH, the one of Scoop is used; without both, one failure.
+$bin = "$HOME\scoop\apps\vscode\current\bin"
+$null = New-Item -ItemType Directory -Force $bin
+Move-Item -LiteralPath "$env:FAKE_ROOT\bin\code.cmd" $bin
+Run scoop
+Remove-Item -LiteralPath "$bin\code.cmd"
+Run none
+'@
+        $r = Invoke-Sandbox -Root $root -Command $command -Env @{ FAKE_FAIL = 'redhat.java' }
+        $ids = @([IO.File]::ReadAllLines("$root\repo\vscode\extensions.txt") | Where-Object { $_ })
+        Assert-Lines $r 'first redhat.java=Failed', 'first vscodevim.vim=Present', 'first exit=1', 'second redhat.java=Installed',
+            'second exit=0', 'scoop redhat.java=Present', 'scoop exit=0', 'none code=Failed', 'none exit=1', 'Installing extension redhat.java...'
+        foreach ($case in @('first', 'Installed', ($ids.Count - 2)), @('second', 'Present', ($ids.Count - 1)), @('scoop', 'Present', $ids.Count)) {
+            Assert-Equal $case[2] @([regex]::Matches($r.Output, "(?m)^$($case[0]) \S+=$($case[1])\r?$")).Count "$($case[0]) $($case[1]): $($r.Output)"
+        }
+        $installs = @($r.Calls -like 'code --install-extension *')
+        Assert-Equal $ids.Count $installs.Count ($installs -join "`n")
+        Assert-Equal 2 @($installs -eq 'code --install-extension redhat.java').Count ($installs -join "`n")
+    }
     'scripts-parse' = {
         $files = Get-ChildItem -LiteralPath $Repo -Recurse -Force -Filter *.ps1 |
             Where-Object { $_.FullName.Substring($Repo.Length) -notmatch '^\\(\.git|\.superpowers)\\' }

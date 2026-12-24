@@ -61,6 +61,39 @@ function Invoke-Scoop([Parameter(Mandatory)][string[]]$Arguments) {
     $LASTEXITCODE
 }
 
+# bootstrap.ps1 repeats these steps because it runs through iex; keep the two in step.
+function Install-Scoop {
+    $ErrorActionPreference = 'Stop'
+    if (Get-Command scoop -ErrorAction SilentlyContinue) { return }
+    Write-Host 'Installing Scoop...'
+
+    $blocked = 'Undefined', 'Restricted'
+    if ($blocked -contains "$(Get-ExecutionPolicy -Scope CurrentUser)") {
+        # Under a Process-scope Bypass this throws although it wrote the value, so read it back.
+        $reason = ''
+        try { Set-ExecutionPolicy RemoteSigned -Scope CurrentUser -Force } catch { $reason = $_.Exception.Message }
+        if ($blocked -contains "$(Get-ExecutionPolicy -Scope CurrentUser)") {
+            Write-Warning "Could not set the execution policy to RemoteSigned, scoop may not run in a new shell. $reason"
+        }
+    }
+
+    $installer = "$env:TEMP\scoop-$([IO.Path]::GetRandomFileName()).ps1"
+    try {
+        Invoke-RestMethod https://get.scoop.sh -OutFile $installer
+        $arguments = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $installer)
+        $user = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
+        if ($user.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { $arguments += '-RunAsAdmin' }
+        # A child process: the installer uses break, which would end this script silently.
+        & (Get-Process -Id $PID).Path @arguments | Out-Host
+        if ($LASTEXITCODE -ne 0) { throw "The Scoop installer exited with $LASTEXITCODE" }
+    } finally {
+        if (Test-Path -LiteralPath $installer) { Remove-Item -LiteralPath $installer }
+    }
+
+    $env:PATH += ";$(Get-ScoopRoot)\shims"
+    if (-not (Get-Command scoop -ErrorAction SilentlyContinue)) { throw 'Scoop is still not available after its installer ran' }
+}
+
 # With an install.json, Scoop's portable VS Code reads its settings from its own folder.
 function Get-VsCodeUserDir {
     $current = "$(Get-ScoopRoot)\apps\vscode\current"
