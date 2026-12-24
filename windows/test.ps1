@@ -1196,12 +1196,24 @@ Run
         $root = New-Sandbox
         Set-Content -LiteralPath "$root\extensions" -Value 'VSCodeVim.Vim'
         $command = @'
-function Run($Label) { & .\windows\install-vscode-extensions.ps1 | ForEach-Object { "$Label $($_.Name)=$($_.Status)"; if ($_.Name -eq 'code') { "$Label detail=$($_.Detail)" } }; "$Label exit=$LASTEXITCODE" }
+function Run($Label) { & .\windows\install-vscode-extensions.ps1 | ForEach-Object { "$Label $($_.Name)=$($_.Status)"; if ($_.Detail) { "$Label detail=$($_.Detail)" } }; "$Label exit=$LASTEXITCODE" }
 Run unlisted
 $env:FAKE_FAIL = 'redhat.java'
 Run first
 $env:FAKE_FAIL = ''
+# A line that was cut short must not swallow the next id, nor be offered as a command.
+$record = "$HOME\.my-dev-setup\backup\installed-extensions.txt"
+[IO.File]::AppendAllText($record, 'x & cut')
 Run second
+$out = & .\windows\restore.ps1 6>&1 | Out-String
+$commands = @([regex]::Matches($out, '(?m)^  code --uninstall-extension (\S+)\r?$') | ForEach-Object { $_.Groups[1].Value })
+"restore=$LASTEXITCODE $($commands.Count) $($commands[0]) $($commands -contains 'vscodevim.vim') $($out.Contains('x & cut')) $($out.Contains('Copies kept')) $($out.Contains($record))"
+# An extension counts as installed even when it cannot be recorded.
+$left = @([IO.File]::ReadAllLines("$env:FAKE_ROOT\extensions")) -ne 'redhat.java'
+[IO.File]::WriteAllLines("$env:FAKE_ROOT\extensions", [string[]]$left)
+$lock = [IO.File]::Open($record, 'Open', 'Read', 'None')
+Run locked
+$lock.Dispose()
 # Without code on PATH, the one of Scoop is used; without both, one failure.
 $bin = "$HOME\scoop\apps\vscode\current\bin"
 $null = New-Item -ItemType Directory -Force $bin
@@ -1214,14 +1226,17 @@ Run none
         $ids = @([IO.File]::ReadAllLines("$root\repo\vscode\extensions.txt") | Where-Object { $_ })
         Assert-Lines $r 'first redhat.java=Failed', 'first vscodevim.vim=Present', 'first exit=1', 'second redhat.java=Installed',
             'second exit=0', 'scoop redhat.java=Present', 'scoop exit=0', 'none code=Failed', 'none exit=1', 'Installing extension redhat.java...',
-            'unlisted code=Failed', 'unlisted exit=1', 'none detail=The code command was not found'
+            'unlisted code=Failed', 'unlisted exit=1', 'none detail=The code command was not found. If VS Code is installed, add its bin folder to PATH and run setup again'
+        Assert-Lines $r "restore=0 $($ids.Count - 1) redhat.java False False False True", 'locked redhat.java=Installed', 'locked exit=0'
+        Assert-True ($r.Output -match '(?m)^locked detail=.*installed-extensions\.txt') $r.Output
+        Assert-True (-not @($r.Calls -like '*--uninstall-extension*')) 'restore only prints the commands'
         Assert-Equal 1 @([regex]::Matches($r.Output, '(?m)^unlisted \S+=(Installed|Present|Failed)')).Count "nothing may be installed: $($r.Output)"
         foreach ($case in @('first', 'Installed', ($ids.Count - 2)), @('second', 'Present', ($ids.Count - 1)), @('scoop', 'Present', $ids.Count)) {
             Assert-Equal $case[2] @([regex]::Matches($r.Output, "(?m)^$($case[0]) \S+=$($case[1])\r?$")).Count "$($case[0]) $($case[1]): $($r.Output)"
         }
         $installs = @($r.Calls -like 'code --install-extension *')
-        Assert-Equal $ids.Count $installs.Count ($installs -join "`n")
-        Assert-Equal 2 @($installs -eq 'code --install-extension redhat.java').Count ($installs -join "`n")
+        Assert-Equal ($ids.Count + 1) $installs.Count ($installs -join "`n")
+        Assert-Equal 3 @($installs -eq 'code --install-extension redhat.java').Count ($installs -join "`n")
     }
     'bootstrap-fresh-rerun' = {
         # A new machine through bootstrap, then setup again in the same terminal.
@@ -1265,11 +1280,21 @@ $log = [IO.File]::ReadAllText("$repo\logs\setup.log")
 & .\windows\setup.ps1
 "setup=$LASTEXITCODE"
 "applied=$((Same $git .\git\.gitconfig) -and (Same $settings .\vscode\settings.json))"
+# The list of extensions cannot be read: the config comes back all the same.
+$lock = [IO.File]::Open("$backup\installed-extensions.txt", 'Open', 'Read', 'None')
 & .\windows\restore.ps1
 "restore=$LASTEXITCODE"
 "original=$((Same $git "$original\.gitconfig") -and (Same $settings "$original\settings.json")) $(Test-Path -LiteralPath "$user\keybindings.json")"
+$lock.Dispose()
+Write-Host 'RERUN'
+& .\windows\restore.ps1
+"again=$LASTEXITCODE"
 '@
-        Assert-Lines $r 'setup=1', 'Failed:', '  maven  scoop install main/maven exited with 1 and did not install it',
+        $locked, $again = $r.Output -split '(?m)^RERUN'
+        Assert-True ($locked -match '(?m)^Could not read .*installed-extensions\.txt') $locked
+        Assert-True ($locked -notmatch '--uninstall-extension') $locked
+        Assert-True ($again -match '(?m)^  code --uninstall-extension redhat\.java\r?$') $again
+        Assert-Lines $r 'again=0', 'setup=1', 'Failed:', '  maven  scoop install main/maven exited with 1 and did not install it',
             '  install-docker  docker boom', '  redhat.java', 'applied=True', 'restore=0', 'original=True False'
     }
     'setup-stops-and-records' = {

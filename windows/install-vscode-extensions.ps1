@@ -5,7 +5,7 @@ $ErrorActionPreference = 'Stop'
 $code = (Get-Command code -CommandType Application, ExternalScript -ErrorAction SilentlyContinue | Select-Object -First 1).Source
 if (-not $code) { $code = "$(Get-ScoopRoot)\apps\vscode\current\bin\code.cmd" }
 if (-not (Test-Path -LiteralPath $code)) {
-    New-Result -Name code -Status Failed -Detail 'The code command was not found'
+    New-Result -Name code -Status Failed -Detail 'The code command was not found. If VS Code is installed, add its bin folder to PATH and run setup again'
     exit 1
 }
 
@@ -22,7 +22,13 @@ foreach ($id in Get-Content -LiteralPath "$(Split-Path $PSScriptRoot)\vscode\ext
     if ($present -contains $id) { New-Result -Name $id -Status Present; continue }
     Write-Host "Installing extension $id..."
     & $code --install-extension $id | Out-Host
-    if ($LASTEXITCODE -eq 0) { New-Result -Name $id -Status Installed; continue }
+    if ($LASTEXITCODE -eq 0) {
+        $detail = ''
+        try { Save-InstalledExtension $id }
+        catch { $detail = "restore.ps1 will not list it: $($_.Exception.Message)" }
+        New-Result -Name $id -Status Installed -Detail $detail
+        continue
+    }
     $failed = $true
     New-Result -Name $id -Status Failed -Detail "code --install-extension exited with $LASTEXITCODE"
 }

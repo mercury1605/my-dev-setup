@@ -148,6 +148,15 @@ function Get-ConfigFiles {
 
 function Get-BackupDir { "$env:USERPROFILE\.my-dev-setup\backup" }
 
+# The extensions setup installed itself, one id per line. Only the user deletes this file.
+function Get-ExtensionRecord { "$(Get-BackupDir)\installed-extensions.txt" }
+
+function Save-InstalledExtension([Parameter(Mandatory)][string]$Id) {
+    $null = [IO.Directory]::CreateDirectory((Get-BackupDir))
+    # Line breaks on both sides: a line that was cut short must not swallow this one.
+    [IO.File]::AppendAllText((Get-ExtensionRecord), "`r`n$Id`r`n")
+}
+
 # Unlike Test-Path, throws when the answer is unknown. True for a link that leads nowhere.
 function Test-FileExists([string]$Path) {
     try { $null = [IO.File]::GetAttributes($Path); $true }
