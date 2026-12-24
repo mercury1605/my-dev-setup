@@ -37,6 +37,10 @@ if (Get-ChildItem -LiteralPath "$env:USERPROFILE\scoop" -Force -ErrorAction Sile
 $shims = "$env:USERPROFILE\scoop\shims"
 New-Item -ItemType Directory -Force $shims | Out-Null
 Copy-Item -LiteralPath "$env:FAKE_ROOT\fakes\scoop.ps1" $shims
+# Scoop comes with its main bucket.
+$main = "$env:USERPROFILE\scoop\buckets\main\bucket"
+New-Item -ItemType Directory -Force $main | Out-Null
+Set-Content -LiteralPath "$main\app.json" -Value '{}'
 exit 0
 '@
 }

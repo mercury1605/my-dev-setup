@@ -29,6 +29,19 @@ function Test-ScoopApp([Parameter(Mandatory)][string]$Name) {
     (Test-Path -LiteralPath "$current\scoop-install.json") -or (Test-Path -LiteralPath "$current\install.json")
 }
 
+# Scoop creates the folder of a bucket before it clones, so the folder alone proves nothing.
+function Test-ScoopBucket([Parameter(Mandatory)][string]$Name) {
+    $folder = "$(Get-ScoopRoot)\buckets\$Name"
+    # As in Scoop: without a "bucket" folder, the manifests are in the root.
+    $nested = Test-Path -LiteralPath "$folder\bucket"
+    if ($nested) { $folder = "$folder\bucket" }
+    if (-not (Test-Path -LiteralPath $folder)) { return $false }
+    # Stop: a folder that cannot be read must not pass for an empty one.
+    $files = Get-ChildItem -LiteralPath $folder -Filter *.json -File -Recurse:$nested -ErrorAction Stop
+    # The buckets have a .markdownlint.json in their root.
+    [bool]($files | Where-Object { $_.Name -notlike '.*' } | Select-Object -First 1)
+}
+
 # True when the tool is there, whether Scoop or something else installed it.
 function Test-ToolInstalled([Parameter(Mandatory)]$Tool) {
     if (Test-ScoopApp $Tool.Name) { return $true }

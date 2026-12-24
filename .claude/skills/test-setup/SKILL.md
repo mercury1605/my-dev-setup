@@ -30,7 +30,7 @@ Run the full suite before committing; a failed scenario prints the path of its s
 
 Pass with `Invoke-Sandbox -Env`; lists are separated by `;`.
 
-- `FAKE_FAIL`: packages, buckets, extensions, `list-extensions`, `Docker.DockerDesktop`, `scoop-installer` or `clone` that fail; `silent:<package>` exits 0 without installing, `throw:<package>` throws
+- `FAKE_FAIL`: packages, buckets, extensions, `list-extensions`, `Docker.DockerDesktop`, `scoop-installer` or `clone` that fail; `silent:<package>` exits 0 without installing, `throw:<package>` throws, `rm:<bucket>` makes `scoop bucket rm` throw
 - `FAKE_APPS`: DisplayName values in the fake registry
 - `FAKE_NO_SYMLINK=1`: `New-Item` and `mklink` refuse to create symlinks
 - `FAKE_NO_WSL=1`: `wsl` fails

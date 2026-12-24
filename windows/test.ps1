@@ -149,7 +149,8 @@ function New-Sandbox {
     # wsl.exe is in System32, so the fake is always needed to keep it unreachable.
     foreach ($name in @($Tools) + 'wsl') {
         if ($name -eq 'scoop') {
-            $null = New-Item -ItemType Directory -Force "$userHome\scoop\shims"
+            $null = New-Item -ItemType Directory -Force "$userHome\scoop\shims", "$userHome\scoop\buckets\main\bucket"
+            Set-Content -LiteralPath "$userHome\scoop\buckets\main\bucket\app.json" -Value '{}'
             Copy-Item -LiteralPath "$root\fakes\scoop.ps1" "$userHome\scoop\shims"
         } else {
             Copy-Item -LiteralPath "$root\fakes\$name.cmd" "$root\bin" -Force
@@ -677,13 +678,21 @@ $ErrorActionPreference = 'Stop'
 $env:SCOOP = 'X:\elsewhere'; "root=$(Get-ScoopRoot)"; $env:SCOOP = ''
 $code = Invoke-Scoop -Arguments 'bucket', 'add', 'extras'; "add=$code $($code.GetType().Name)"
 $code = Invoke-Scoop -Arguments 'bucket', 'add', 'extras'; "again=$code"
+$buckets = "$HOME\scoop\buckets"
+$null = New-Item -ItemType Directory -Force "$buckets\empty", "$buckets\hollow\bucket", "$buckets\partial\.git", "$buckets\nested\bucket\a", "$buckets\root"
+# What a clone has checked out before it gets to the manifests.
+Set-Content -LiteralPath "$buckets\partial\.markdownlint.json" -Value '{}'
+Set-Content -LiteralPath "$buckets\nested\bucket\a\app.json" -Value '{}'
+Set-Content -LiteralPath "$buckets\root\app.json" -Value '{}'
+"buckets=$(('extras', 'none', 'empty', 'hollow', 'partial', 'nested', 'root' | ForEach-Object { "$_=$(Test-ScoopBucket $_)" }) -join ',')"
 $x = New-Result -Name git -Status Failed -Detail 'exit 1'; "result=$($x.Name),$($x.Status),$($x.Detail)"
 try { New-Result -Name git -Status Broken; 'status=accepted' } catch { 'status=refused' }
 exit 0
 '@
         $r = Invoke-Sandbox -Root $root -Command $command
         Assert-Equal 0 $r.ExitCode $r.Output
-        foreach ($line in "root=$root\home\scoop", 'root=X:\elsewhere', 'add=0 Int32', 'again=2', 'result=git,Failed,exit 1', 'status=refused') {
+        foreach ($line in "root=$root\home\scoop", 'root=X:\elsewhere', 'add=0 Int32', 'again=2', 'result=git,Failed,exit 1', 'status=refused',
+            'buckets=extras=True,none=False,empty=False,hollow=False,partial=False,nested=True,root=True') {
             Assert-True ($r.Output -match "(?m)^$([regex]::Escape($line))\r?$") "missing '$line' in:`n$($r.Output)"
         }
         Assert-True ($r.Calls -contains 'scoop bucket add extras') ($r.Calls -join "`n")
@@ -1094,19 +1103,22 @@ Link $git "$HOME\gone"
         # Scoop is installed, but the terminal is older than it: no shims on PATH.
         $command = @'
 $env:PATH = ($env:PATH -split ';' | Where-Object { $_ -notlike '*\scoop\shims' }) -join ';'
+# Clones that were interrupted. Setup does not need the last one.
+$null = New-Item -ItemType Directory "$HOME\scoop\buckets\extras", "$HOME\scoop\buckets\nerd-fonts", "$HOME\scoop\buckets\owner"
 & .\windows\install-packages.ps1 | ForEach-Object { "R $($_.Name)=$($_.Status) $($_.Detail)" }
 "exit=$LASTEXITCODE"
 '@
         $r = Invoke-Sandbox -Root (New-Sandbox) -Command $command -Env @{
             FAKE_APPS = 'Google Chrome;Postman x64 12.36.1'
-            FAKE_FAIL = 'main/maven;silent:main/gh;throw:main/codex;java'
+            FAKE_FAIL = 'main/maven;silent:main/gh;throw:main/codex;java;rm:nerd-fonts'
         }
         Assert-Lines $r 'exit=1', 'R git=Present ', 'R googlechrome=Present ', 'R postman=Present ', 'R gradle=Installed ', 'R vscode=Present ', 'R idea=Installed '
-        foreach ($name in 'java', 'temurin21-jdk', 'maven', 'gh', 'codex') {
+        foreach ($name in 'java', 'temurin21-jdk', 'maven', 'gh', 'codex', 'nerd-fonts', 'JetBrainsMono-NF') {
             Assert-True ($r.Output -match "(?m)^R $name=Failed \S") "$name must fail: $($r.Output)"
         }
         $calls = $r.Calls -join "`n"
         Assert-True ($calls -notmatch 'install \S*(git|googlechrome|postman)(\r?\n|$)') "present tools were installed: $calls"
+        Assert-Equal 'scoop bucket add java;scoop bucket rm extras;scoop bucket add extras;scoop bucket rm nerd-fonts' (@($r.Calls -like 'scoop bucket *') -join ';') 'only a broken bucket is replaced'
         Assert-True ($r.Calls -notcontains 'scoop-installer') "the installer ran over an installed Scoop: $calls"
     }
     'install-required' = {

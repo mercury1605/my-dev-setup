@@ -25,13 +25,18 @@ $result
 $failed = $false
 
 foreach ($bucket in $tools | ForEach-Object { $_.Package.Split('/')[0] } | Select-Object -Unique) {
-    $folder = "$(Get-ScoopRoot)\buckets\$bucket"
-    if (Test-Path -LiteralPath $folder) { continue }
-    Write-Host "Adding Scoop bucket $bucket..."
     try {
+        if (Test-ScoopBucket $bucket) { continue }
+        # Left by an interrupted clone. Scoop does not add a bucket whose folder exists.
+        if (Test-Path -LiteralPath "$(Get-ScoopRoot)\buckets\$bucket") {
+            Write-Host "Removing incomplete Scoop bucket $bucket..."
+            $code = Invoke-Scoop -Arguments 'bucket', 'rm', $bucket
+            if ($code -ne 0) { throw "scoop bucket rm $bucket exited with $code" }
+        }
+        Write-Host "Adding Scoop bucket $bucket..."
         $code = Invoke-Scoop -Arguments 'bucket', 'add', $bucket
-        if ($code -eq 0 -and (Test-Path -LiteralPath $folder)) { continue }
-        $detail = "scoop bucket add $bucket exited with $code"
+        if ($code -eq 0 -and (Test-ScoopBucket $bucket)) { continue }
+        $detail = "scoop bucket add $bucket exited with $code and did not add it"
     } catch { $detail = $_.Exception.Message }
     $failed = $true
     New-Result -Name $bucket -Status Failed -Detail $detail
