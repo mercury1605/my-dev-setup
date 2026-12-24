@@ -2,51 +2,42 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-PowerShell bootstrap for a Windows 10/11 dev machine: installs tools through Scoop, then applies the Git and VS Code config stored in this repo. Scripts must stay compatible with Windows PowerShell 5.1.
+PowerShell setup for a Windows 10/11 dev machine, new or borrowed: installs tools through Scoop, applies the Git and VS Code config stored in this repo, and can put the previous config back.
 
 ## Commands
 
 ```powershell
-./scripts/setup.ps1              # full setup; transcript appended to logs/setup.log
-./scripts/install-node.ps1       # any module can also run on its own
+pwsh -NoProfile -File windows/test.ps1                    # full suite, both shells
+pwsh -NoProfile -File windows/test.ps1 -Filter setup-*    # by scenario name
 ```
 
-There is no build, linter, or test suite. Syntax-check all scripts without running them:
-
-```powershell
-Get-ChildItem scripts/*.ps1 | % { $e=$null; $null=[System.Management.Automation.Language.Parser]::ParseFile($_.FullName,[ref]$null,[ref]$e); $e }
-```
-
-This only catches parse errors, not calls to undefined commands.
-
-Running these scripts changes the real machine: they install software and replace `~/.gitconfig` and `%APPDATA%\Code\User\settings.json`. Do not run them to verify an edit; use Windows Sandbox or a VM.
+There is no build or linter. Never run `bootstrap.ps1`, `windows/setup.ps1`, `restore.ps1`, `apply-*`, `install-*` or a package install on this machine: they change it. Test through the sandbox (skill `test-setup`).
 
 ## Architecture
 
-`setup.ps1` runs each module in a hardcoded order through `Invoke-SetupModule`. Order matters: Scoop provides every later install, and VS Code must exist before its extensions and settings.
+- `bootstrap.ps1`: run by `irm | iex` in the user's terminal, so it cannot dot-source and must not `exit`. It repeats `Install-Scoop` of `lib.ps1`; keep the two in step. It calls `setup.ps1` in the same process.
+- `windows/setup.ps1`: runs `install-packages`, `install-docker`, `install-vscode-extensions`, `apply-config`, then prints the summary. Transcript in `logs/setup.log`.
+- `windows/lib.ps1`: functions only (detection, Scoop, config backup and restore).
+- `windows/packages.txt`: the tools. Adding one: skill `add-tool`.
 
-- `install-*.ps1`: check `Get-Command <tool>`, and `scoop install` only if it is missing. A tool installed by other means counts as present, whatever its version.
-- `apply-*.ps1`: move an existing real file to `<file>.bak`, then symlink to the repo copy, falling back to a copy when symlinks are not permitted. When linked, edits made in VS Code or by `git config --global` write straight into this repo.
+Each step emits `New-Result` objects (`Installed`, `Present`, `Failed`) and nothing else on the pipeline; send external output to `Out-Host`.
 
-To add a tool, create `scripts/install-xxx.ps1` and add an `Invoke-SetupModule` line to `setup.ps1`.
+## Constraints
 
-Failure handling to keep in mind when writing modules:
-
-- `setup.ps1` sets `$ErrorActionPreference = "Stop"`, which modules inherit only when called from it, not when run alone.
-- After each module, a non-zero `$LASTEXITCODE` aborts the setup. It reflects only the last native command or script exit code, so earlier failures in a module go unnoticed, and a harmless non-zero exit at the end is fatal.
+- Scripts run on Windows PowerShell 5.1 and PowerShell 7.
+- `.ps1` files are ASCII only: 5.1 misreads UTF-8 without BOM.
+- Every script that can run on its own sets `$ErrorActionPreference = 'Stop'`.
+- Without Scoop or Git setup stops. Any other failure is recorded, setup continues and exits 1.
+- The original backup of the owner's config is never overwritten.
+- Read and write `backup.json` through `[IO.File]` as UTF-8: 5.1 `Set-Content` corrupts non-ASCII paths.
 
 ## Config files
 
-- `vscode/extensions.txt` is UTF-16 LE with a BOM. `Get-Content` handles it, but `grep` and similar tools do not.
-- `vscode/settings.json` is JSONC (comments, trailing commas). Its Java runtime paths point to JDKs in `C:/Program Files/Java`, which `install-java.ps1` does not create (it installs Temurin 21 through Scoop).
-- The README mentions `keybindings.json`, but the repo has none; `apply-vscode-settings.ps1` silently skips it.
+- Config is symlinked, or copied without the symlink privilege. Through a link, edits in VS Code or by `git config --global` write into this repo.
+- Scoop's VS Code is portable: settings are under `apps\vscode\current\data\user-data\User`, not `%APPDATA%\Code\User` (`Get-VsCodeUserDir`).
+- `vscode/settings.json` is JSONC.
 
-## Known issues
+## Claude Code tooling
 
-`setup.ps1` cannot currently finish. Remove each entry once fixed:
-
-- `install-scoop.ps1`: buckets are added before Git is installed, but `scoop bucket add` needs Git. The `Select-String "^$bucket$"` check also never matches, because `scoop bucket list` returns objects; re-adding an existing bucket exits with 2.
-- `setup.ps1:128` calls `Refresh-Environment`, which is not defined anywhere.
-- `setup.ps1:151` has a garbled `Stop-TranscriptWrite-Host`, followed by a duplicated footer.
-- The connectivity check never fails: `Test-Connection -Quiet` returns `$false` instead of throwing.
-- When the copy fallback is used, a second run overwrites the original `.bak` with the repo's copy.
+- Hooks in `.claude/`: one denies running setup or installs on this machine, one checks that edited `.ps1` files parse and are ASCII.
+- Skills: `test-setup`, `add-tool`.

@@ -6,7 +6,7 @@ foreach ($path in $HOME, $env:USERPROFILE, $env:APPDATA) {
     }
 }
 
-# Per scope. CurrentUser wins over LocalMachine, as in the real cmdlet.
+# Per scope.
 $global:FakePolicy = @{ CurrentUser = 'Undefined'; LocalMachine = 'Undefined' }
 
 function Write-FakeCall([string]$Line) {

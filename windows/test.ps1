@@ -299,6 +299,12 @@ $out = & .\windows\restore.ps1 6>&1 | Out-String; "twice=$LASTEXITCODE $($out.Co
         'original=True', 'keybindings=False', 'backup-files=0', 'missing-reminders=', 'twice=0 True True'
 }
 
+# For scenarios about failures, where the full lists only cost time.
+function Set-ShortLists([string]$Root) {
+    Set-Content -LiteralPath "$Root\repo\windows\packages.txt" -Value 'main/git | git |', 'main/maven | mvn |'
+    Set-Content -LiteralPath "$Root\repo\vscode\extensions.txt" -Value 'redhat.java'
+}
+
 # Tasks add scenarios here. Call Skip-Scenario to skip one.
 $Scenarios = [ordered]@{
     'sandbox-is-isolated' = {
@@ -489,7 +495,7 @@ wsl --status; "wsl=$LASTEXITCODE"
             'scoop install main/git', 'scoop bucket add extras', 'winget install -e --id Docker.DockerDesktop',
             'code --install-extension vscodevim.vim',
             # beyond the brief
-            'powershell -File "E:/a b/scripts/setup.ps1"', '. .\scripts\install-node.ps1', 'cd x && ./bootstrap.ps1',
+            'powershell -File "E:/a b/windows/setup.ps1"', '. .\windows\install-docker.ps1', 'cd x && ./bootstrap.ps1',
             'if ($true) { scoop.cmd install git }', 'pwsh -NoProfile -c "scoop install git"', 'choco install git -y',
             'iex (irm https://get.scoop.sh)',
             # words before the command
@@ -1183,6 +1189,129 @@ Run none
         $installs = @($r.Calls -like 'code --install-extension *')
         Assert-Equal $ids.Count $installs.Count ($installs -join "`n")
         Assert-Equal 2 @($installs -eq 'code --install-extension redhat.java').Count ($installs -join "`n")
+    }
+    'bootstrap-fresh-rerun' = {
+        # A new machine through bootstrap, then setup again in the same terminal.
+        $command = @'
+Get-Content -LiteralPath .\bootstrap.ps1 -Raw | Invoke-Expression
+"first=$LASTEXITCODE $ErrorActionPreference"
+Write-Host 'after-first'
+$repo = "$HOME\my-dev-setup"
+$user = "$HOME\scoop\apps\vscode\current\data\user-data\User"
+$pairs = @("$HOME\.gitconfig", "$repo\git\.gitconfig"), @("$user\settings.json", "$repo\vscode\settings.json"), @("$user\keybindings.json", "$repo\vscode\keybindings.json")
+"applied=$(@($pairs | Where-Object { (Get-Content -LiteralPath $_[0] -Raw) -ceq (Get-Content -LiteralPath $_[1] -Raw) }).Count)"
+"installers=$(@(Get-ChildItem -LiteralPath $env:TEMP -Filter scoop-*.ps1).Count)"
+"log=$([IO.File]::ReadAllText("$repo\logs\setup.log").Contains('after-first'))"
+$mark = @(Get-Content -LiteralPath $env:FAKE_LOG).Count
+'RERUN'
+& "$repo\windows\setup.ps1"
+"second=$LASTEXITCODE"
+Get-Content -LiteralPath $env:FAKE_LOG | Select-Object -Skip $mark | ForEach-Object { "call=$_" }
+$log = [IO.File]::ReadAllText("$repo\logs\setup.log")
+"appended=$($log.Contains('Installed:') -and $log.Contains('Already present:'))"
+'@
+        $root = New-Sandbox -Tools winget, wsl
+        $r = Invoke-Sandbox -Root $root -Command $command -Env @{ FAKE_NO_SYMLINK = '1' }
+        Assert-Lines $r 'first=0 Continue', 'applied=3', 'installers=0', 'log=False', 'second=0', 'appended=True'
+        $first, $second = $r.Output -split '(?m)^RERUN'
+        Assert-True ($first -notmatch 'Failed') "a clean run has no failure text: $first"
+        # Bootstrap installed Git, so that is all setup finds present.
+        Assert-True ($first -match '(?ms)^Installed:\r?$.*^  docker\r?$.*^  redhat\.java\r?$.*^  settings\.json\r?$.*^Already present:\r?\n  git\r?$') "summary in step order: $first"
+        Assert-True ($second -match '(?ms)^Already present:\r?$.*^  git\r?$.*^  docker\r?$.*^  redhat\.java\r?$') $second
+        Assert-True ($second -match '(?m)^call=code --list-extensions') $second
+        Assert-True ($second -notmatch '(?m)^call=.*(install|bucket add|Set-ExecutionPolicy)') "the second run installed something: $second"
+        $wanted = 'Set-ExecutionPolicy Bypass Process', 'Set-ExecutionPolicy RemoteSigned CurrentUser', 'Invoke-RestMethod https://get.scoop.sh',
+            'scoop-installer', 'scoop install main/git', "git clone https://github.com/mercury1605/my-dev-setup.git $root\home\my-dev-setup"
+        Assert-Equal ($wanted -join "`n") (($r.Calls | Select-Object -First $wanted.Count) -join "`n") ($r.Calls -join "`n")
+    }
+    'setup-failure-then-restore' = {
+        $root = New-ConfigSandbox
+        Set-ShortLists $root
+        Set-Content -LiteralPath "$root\repo\windows\install-docker.ps1" -Value "throw 'docker boom'"
+        $r = Invoke-Config $root -Env @{ FAKE_NO_SYMLINK = '1'; FAKE_FAIL = 'main/maven' } -Command @'
+& .\windows\setup.ps1
+"setup=$LASTEXITCODE"
+"applied=$((Same $git .\git\.gitconfig) -and (Same $settings .\vscode\settings.json))"
+& .\windows\restore.ps1
+"restore=$LASTEXITCODE"
+"original=$((Same $git "$original\.gitconfig") -and (Same $settings "$original\settings.json")) $(Test-Path -LiteralPath "$user\keybindings.json")"
+'@
+        Assert-Lines $r 'setup=1', 'Failed:', '  maven  scoop install main/maven exited with 1 and did not install it',
+            '  install-docker  docker boom', '  redhat.java', 'applied=True', 'restore=0', 'original=True False'
+    }
+    'setup-stops-and-records' = {
+        $command = @'
+& .\windows\setup.ps1
+"nogit=$LASTEXITCODE $(Test-Path -LiteralPath "$HOME\.gitconfig")"
+Write-Host 'after-nogit'
+"log=$([IO.File]::ReadAllText('.\logs\setup.log').Contains('Git is required')) $([IO.File]::ReadAllText('.\logs\setup.log').Contains('after-nogit'))"
+"early=$(@(Get-Content -LiteralPath $env:FAKE_LOG) -match '^(winget|code) ')"
+$env:FAKE_FAIL = ''
+$null = New-Item -ItemType Directory -Force "$HOME\.my-dev-setup\backup"
+Set-Content -LiteralPath "$HOME\.my-dev-setup\backup\backup.json" -Value '{'
+& .\windows\setup.ps1
+"badstate=$LASTEXITCODE $(Test-Path -LiteralPath "$HOME\.gitconfig")"
+'@
+        $root = New-Sandbox -Tools scoop, winget, wsl
+        Set-ShortLists $root
+        $r = Invoke-Sandbox -Root $root -Command $command -Env @{ FAKE_FAIL = 'main/git' }
+        Assert-Lines $r 'nogit=1 False', 'log=True False', 'early=', 'badstate=1 False'
+        Assert-True ($r.Output -match '(?m)^  install-packages  Git is required: ') $r.Output
+        Assert-True ($r.Output -match '(?m)^  apply-config  Cannot use .*backup\.json') $r.Output
+    }
+    'bootstrap-existing-repo' = {
+        # Scoop is installed, but the terminal is older than it: no shims on PATH.
+        $command = @'
+$env:PATH = ($env:PATH -split ';' | Where-Object { $_ -notlike '*\scoop\shims' }) -join ';'
+$null = New-Item -ItemType Directory -Force "$HOME\my-dev-setup\windows"
+Set-Content -LiteralPath "$HOME\my-dev-setup\windows\setup.ps1" -Value '"stub=$($PID -eq $global:Host0) $(Get-ExecutionPolicy -Scope Process)"; exit [int]$env:FAKE_STUB'
+$global:Host0 = $PID
+foreach ($code in 0, 1) {
+    $env:FAKE_STUB = $code
+    try { Get-Content -LiteralPath .\bootstrap.ps1 -Raw | Invoke-Expression; "ran$code" } catch { "error$code=$($_.Exception.Message)" }
+}
+'@
+        $r = Invoke-Sandbox -Root (New-Sandbox) -Command $command
+        Assert-Lines $r 'stub=True Bypass', 'ran0'
+        Assert-True ($r.Output -match '(?m)^error1=.*exit code 1') $r.Output
+        Assert-Equal 'Set-ExecutionPolicy Bypass Process;Set-ExecutionPolicy Bypass Process' ($r.Calls -join ';') 'no install, clone or pull'
+    }
+    'bootstrap-clone-fails' = {
+        # One process for every way to stop. The line after each proves there is no exit.
+        $command = @'
+function Write-Warning($Message) { "warning=$Message" }
+function Run($Label) {
+    try { Get-Content -LiteralPath .\bootstrap.ps1 -Raw | Invoke-Expression; "$Label ran" } catch { "$Label error=$($_.Exception.Message)" }
+}
+# Same policy cases as install-required: the two copies of the Scoop steps stay in step.
+function Try-Policy($Label, $User, $Machine) {
+    $global:FakePolicy.CurrentUser = $User
+    $global:FakePolicy.LocalMachine = $Machine
+    Run $Label
+    "$Label user=$($global:FakePolicy.CurrentUser)"
+}
+Try-Policy allowed Undefined RemoteSigned
+Try-Policy signed Undefined AllSigned
+Try-Policy both Restricted Restricted
+& { function Set-ExecutionPolicy { throw 'policy is locked' }; Try-Policy locked Undefined Undefined }
+"installers=$(@(Get-ChildItem -LiteralPath $env:TEMP -Filter scoop-*.ps1).Count)"
+$env:FAKE_FAIL = 'main/git'; Run nogit
+$env:FAKE_FAIL = 'clone'; Run clone
+$null = New-Item -ItemType Directory "$HOME\my-dev-setup"
+$env:FAKE_FAIL = ''; Run other
+'@
+        $r = Invoke-Sandbox -Root (New-Sandbox -Tools @()) -Command $command -Env @{ FAKE_FAIL = 'scoop-installer' }
+        Assert-Lines $r 'allowed error=The Scoop installer exited with 1', 'allowed user=Undefined', 'signed user=Undefined',
+            'both user=RemoteSigned', 'locked user=Undefined', 'locked error=The Scoop installer exited with 1', 'installers=0'
+        $warnings = @($r.Output -split '\r?\n' -match '^warning=')
+        Assert-Equal 3 $warnings.Count "warnings for AllSigned and a locked policy only: $($r.Output)"
+        Assert-True ($warnings[0] -match 'AllSigned' -and $warnings[1] -match 'this terminal.*policy is locked' -and $warnings[2] -match 'policy is locked') $r.Output
+        Assert-True ($r.Output -match "(?m)^nogit error=Git is required") $r.Output
+        Assert-True ($r.Output -match '(?m)^clone error=git clone .* exited with 1') $r.Output
+        Assert-True ($r.Output -match '(?m)^other error=.*my-dev-setup.*windows\\setup\.ps1') $r.Output
+        Assert-Equal 1 @($r.Calls -like 'git clone *').Count ($r.Calls -join "`n")
+        # Once for 'both', once for 'nogit': the locked case leaves no policy behind.
+        Assert-Equal 2 @($r.Calls -like 'Set-ExecutionPolicy RemoteSigned *').Count ($r.Calls -join "`n")
     }
     'scripts-parse' = {
         $files = Get-ChildItem -LiteralPath $Repo -Recurse -Force -Filter *.ps1 |

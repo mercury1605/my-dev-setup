@@ -1,61 +1,88 @@
 # My Dev Setup
 
-A modular, PowerShell-driven bootstrap repository for quickly recreating a consistent Windows development environment.
+One command to set up a Windows 10/11 dev machine, new or borrowed, and one command to give it back with its own Git and VS Code config. Needs an internet connection; works in Windows PowerShell 5.1 and PowerShell 7.
 
-## 🚀 Overview
+## Commands
 
-This repository automates the installation and configuration of core development tools. It is designed to be reproducible, portable, and version-controlled, ensuring you can go from a fresh Windows install to a ready-to-code state in minutes.
+New machine, pasted into a PowerShell window:
 
-## ✨ Key Features
-
-- **Package Management**: Automated setup of [Scoop](https://scoop.sh/).
-- **Core Runtimes**: Automated installation of **Git**, **Node.js**, and **Java**.
-- **VS Code Optimization**: 
-  - Bulk installation of extensions from `vscode/extensions.txt`.
-  - Synchronization of `settings.json` and `keybindings.json` to `%APPDATA%`.
-- **Modular Architecture**: Independent PowerShell modules for each component, making it easy to add or remove tools.
-- **Safe Execution**: Includes pre-flight checks (PowerShell version, connectivity) and comprehensive logging.
-
-## 📁 Repository Structure
-
-```text
-my-dev-setup/
-├── git/                # Git configuration (e.g., .gitconfig)
-├── scripts/            # Modular PowerShell scripts
-│   ├── setup.ps1       # Main orchestrator script
-│   └── install-*.ps1   # Component-specific installation modules
-└── vscode/             # VS Code settings and extension lists
+```powershell
+irm https://raw.githubusercontent.com/mercury1605/my-dev-setup/master/bootstrap.ps1 | iex
 ```
 
-## 🛠️ Prerequisites
+It installs Scoop and Git if missing, clones this repo to `~\my-dev-setup` (an existing folder is reused, without `git pull`) and runs the setup.
 
-- **Windows 10/11**
-- **PowerShell 5.1+**
-- Internet connection
+Already cloned:
 
-## 📥 Getting Started
+```powershell
+powershell -ExecutionPolicy Bypass -File windows/setup.ps1
+```
 
-1. **Clone the repository**:
-   ```powershell
-   git clone <repo-url>
-   cd my-dev-setup
-   ```
+Give the machine back:
 
-2. **Run the bootstrap script**:
-   ```powershell
-   ./scripts/setup.ps1
-   ```
+```powershell
+powershell -ExecutionPolicy Bypass -File windows/restore.ps1
+```
 
-3. **Verification**:
-   Review the `logs/setup.log` file to ensure all modules completed successfully.
+Setup prints what it installed, what was already there and what failed. It can be run again and only installs what is missing. The log is `logs/setup.log`.
 
-## ⚙️ Customization
+## Tools
 
-- **VS Code Extensions**: Update `vscode/extensions.txt` with your extension IDs (one per line).
-- **VS Code Settings**: Customize `vscode/settings.json` to suit your workflow.
-- **Adding Tools**: Create a new `install-xxx.ps1` script in the `scripts/` directory and invoke it from `setup.ps1`.
+The list is [`windows/packages.txt`](windows/packages.txt), plus Docker Desktop through winget.
 
-## 📝 Notes
+| Tool | Package |
+|---|---|
+| Git | `main/git` |
+| Node LTS with npm, pnpm | `main/nodejs-lts`, `main/pnpm` |
+| Python | `main/python` |
+| JDK 21 | `java/temurin21-jdk` |
+| Maven, Gradle | `main/maven`, `main/gradle` |
+| GitHub CLI | `main/gh` |
+| Claude Code, Codex, herdr | `main/claude-code`, `main/codex`, `main/herdr` |
+| VS Code, IntelliJ IDEA | `extras/vscode`, `extras/idea` |
+| Chrome, DBeaver, Postman | `extras/googlechrome`, `extras/dbeaver`, `extras/postman` |
+| JetBrainsMono Nerd Font | `nerd-fonts/JetBrainsMono-NF` |
+| Docker Desktop | winget `Docker.DockerDesktop` |
 
-- **Security**: Never commit sensitive information (API keys, personal credentials) to this repository.
-- **Portability**: This setup focuses on portable tools via Scoop to keep the system clean.
+A tool that is already on the machine is left alone, whether Scoop or something else installed it.
+
+Setup also installs the extensions of `vscode/extensions.txt` and applies `git/.gitconfig`, `vscode/settings.json` and `vscode/keybindings.json`.
+
+## By hand
+
+- **Docker**: needs administrator rights and WSL2. If setup reports it, run `wsl --install` as Administrator, restart and run setup again.
+- **Sign in**: `gh auth login`, Claude Code, Codex, Chrome, Postman.
+- **Execution policy**: Scoop needs `RemoteSigned` for the current user. Setup sets it unless the machine or Group Policy already has a policy; if it warns about that, scripts may not run in a new shell.
+
+## Restore: what to know
+
+- The config files may be symlinks into the cloned folder, so restore **before** deleting it. Through a link, edits in VS Code or by `git config --global` change the repo.
+- The originals are in `~\.my-dev-setup\backup` until restored.
+- Tools stay installed.
+- Read-only and hidden attributes are not restored.
+- If `Code\User` is itself a junction, the file behind it is replaced and restored.
+- If the share behind an original link is gone, the content is still in `~\.my-dev-setup\backup`.
+- Setup may set the current user's execution policy to `RemoteSigned`; restore does not undo it. To undo: `Set-ExecutionPolicy Undefined -Scope CurrentUser`.
+
+## Known limits of setup
+
+- `scoop install` first updates Scoop and its buckets, also on a borrowed machine. It does not update the owner's apps.
+- An interrupted Scoop install leaves a partial `~\scoop` folder. Delete it and run again.
+
+## Add a tool
+
+Add one line to `windows/packages.txt`:
+
+```text
+bucket/name | command | installed app name
+```
+
+`command` and `installed app name` (a `-like` pattern for Windows' list of installed software) may be empty; they are how a copy installed without Scoop is found. Keep Git first.
+
+## Test
+
+```powershell
+pwsh -NoProfile -File windows/test.ps1
+```
+
+Runs setup, bootstrap and restore in a temporary folder with fake commands, on Windows PowerShell 5.1 and PowerShell 7. It installs nothing and does not touch your config.
