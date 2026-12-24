@@ -22,9 +22,16 @@ function Read-PackageList([Parameter(Mandatory)][string]$Path) {
     $list
 }
 
+# Scoop writes this file last, so an interrupted install does not count. Scoop 0.6.0
+# renamed it from install.json; apps installed before that keep the old name.
+function Test-ScoopApp([Parameter(Mandatory)][string]$Name) {
+    $current = "$(Get-ScoopRoot)\apps\$Name\current"
+    (Test-Path -LiteralPath "$current\scoop-install.json") -or (Test-Path -LiteralPath "$current\install.json")
+}
+
 # True when the tool is there, whether Scoop or something else installed it.
 function Test-ToolInstalled([Parameter(Mandatory)]$Tool) {
-    if (Test-Path -LiteralPath "$(Get-ScoopRoot)\apps\$($Tool.Name)\current\install.json") { return $true }
+    if (Test-ScoopApp $Tool.Name) { return $true }
     if ($Tool.Command) {
         $found = @(Get-Command $Tool.Command -CommandType Application, ExternalScript -All -ErrorAction SilentlyContinue)
         # The python.exe in WindowsApps only opens the Microsoft Store.
@@ -102,10 +109,9 @@ function Install-Scoop {
     if (-not (Get-Command scoop -ErrorAction SilentlyContinue)) { throw 'Scoop is still not available after its installer ran' }
 }
 
-# With an install.json, Scoop's portable VS Code reads its settings from its own folder.
+# Scoop's VS Code is portable: it reads its settings from its own folder.
 function Get-VsCodeUserDir {
-    $current = "$(Get-ScoopRoot)\apps\vscode\current"
-    if (Test-Path -LiteralPath "$current\install.json") { "$current\data\user-data\User" } else { "$env:APPDATA\Code\User" }
+    if (Test-ScoopApp vscode) { "$(Get-ScoopRoot)\apps\vscode\current\data\user-data\User" } else { "$env:APPDATA\Code\User" }
 }
 
 # The config files of this repo and where they go.

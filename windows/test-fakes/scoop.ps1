@@ -13,7 +13,7 @@ if ($args[0] -eq 'install') {
         if ($bucket -ne 'main' -and -not (Test-Path -LiteralPath "$root\buckets\$bucket")) { exit 1 }
         $current = "$root\apps\$name\current"
         New-Item -ItemType Directory -Force $current | Out-Null
-        Set-Content -LiteralPath "$current\install.json" -Value '{}'
+        Set-Content -LiteralPath "$current\scoop-install.json" -Value '{}'
         if ($name -eq 'git') {
             Copy-Item -LiteralPath "$env:FAKE_ROOT\fakes\git.cmd" "$root\shims"
         }

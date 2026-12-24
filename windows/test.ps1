@@ -637,11 +637,14 @@ function Probe($Label, $Name, $Command, $App) {
     "$Label=$(Test-ToolInstalled -Tool ([pscustomobject]@{ Name = $Name; Command = $Command; App = $App }))"
 }
 $apps = "$HOME\scoop\apps"
-$null = New-Item -ItemType Directory -Force "$apps\done\current", "$apps\half\current", "$HOME\AppData\Local\Microsoft\WindowsApps", "$HOME\py"
-Set-Content -LiteralPath "$apps\done\current\install.json" -Value '{}'
+$null = New-Item -ItemType Directory -Force "$apps\done\current", "$apps\old\current", "$apps\half\current", "$HOME\AppData\Local\Microsoft\WindowsApps", "$HOME\py"
+Set-Content -LiteralPath "$apps\done\current\scoop-install.json" -Value '{}'
+# The name before Scoop 0.6.0.
+Set-Content -LiteralPath "$apps\old\current\install.json" -Value '{}'
 Set-Content -LiteralPath "$HOME\AppData\Local\Microsoft\WindowsApps\python.exe" -Value ''
 $env:PATH += ";$HOME\AppData\Local\Microsoft\WindowsApps"
 Probe scoop done '' ''
+Probe old-scoop old '' ''
 Probe half half '' ''
 Probe command x git ''
 Probe no-command x mds-none ''
@@ -660,7 +663,7 @@ Probe keys x '' 'x'
         $r = Invoke-Sandbox -Root $root -Command $command -Env @{ FAKE_APPS = 'Postman x64 12.36.1' }
         Assert-Equal 0 $r.ExitCode $r.Output
         $uninstall = 'Microsoft\Windows\CurrentVersion\Uninstall\*'
-        foreach ($line in 'scoop=True', 'half=False', 'command=True', 'no-command=False', 'app=True', 'other-app=False', 'nothing=False',
+        foreach ($line in 'scoop=True', 'old-scoop=True', 'half=False', 'command=True', 'no-command=False', 'app=True', 'other-app=False', 'nothing=False',
             'function=False', 'stub=False', 'real=True', "key=HKLM:\SOFTWARE\$uninstall", "key=HKLM:\SOFTWARE\WOW6432Node\$uninstall", "key=HKCU:\SOFTWARE\$uninstall") {
             Assert-True ($r.Output -match "(?m)^$([regex]::Escape($line))\r?$") "missing '$line' in:`n$($r.Output)"
         }
@@ -847,16 +850,16 @@ $null = & .\windows\restore.ps1 6>&1; "restore=$LASTEXITCODE"
 $vscode = "$HOME\scoop\apps\vscode\current"
 $portable = "$vscode\data\user-data\User"
 $null = New-Item -ItemType Directory -Force "$vscode\data"
-Set-Content -LiteralPath "$vscode\install.json" -Value '{}'
+Set-Content -LiteralPath "$vscode\scoop-install.json" -Value '{}'
 $null = & .\windows\apply-config.ps1; "apply=$LASTEXITCODE"
 "portable=$((Same "$portable\settings.json" .\vscode\settings.json) -and (Same "$portable\keybindings.json" .\vscode\keybindings.json))"
 "appdata=$(Test-Path -LiteralPath $user)"
 # The folder moves between two runs: restore must cover both places.
-Remove-Item -LiteralPath "$vscode\install.json"
+Remove-Item -LiteralPath "$vscode\scoop-install.json"
 $null = New-Item -ItemType Directory -Force $user
 [IO.File]::WriteAllText($settings, 'mine')
 $null = & .\windows\apply-config.ps1; "moved=$LASTEXITCODE $(Same $settings .\vscode\settings.json)"
-Set-Content -LiteralPath "$vscode\install.json" -Value '{}'
+Set-Content -LiteralPath "$vscode\scoop-install.json" -Value '{}'
 $null = & .\windows\restore.ps1 6>&1; "restore=$LASTEXITCODE"
 "original=$([IO.File]::ReadAllText($settings)) $(Test-Path -LiteralPath "$portable\settings.json") $(Test-Path -LiteralPath $git)"
 '@

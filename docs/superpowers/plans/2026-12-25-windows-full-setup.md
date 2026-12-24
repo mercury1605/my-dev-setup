@@ -46,7 +46,7 @@
 - Biến điều khiển lệnh giả, danh sách ngăn bằng `;`: `FAKE_FAIL` (gói, bucket, extension hoặc `scoop-installer`, `clone`), `FAKE_APPS` (DisplayName trong registry), `FAKE_NO_SYMLINK=1`, `FAKE_NO_WSL=1`.
 
 **Hành vi lệnh giả** (mỗi lần gọi ghi một dòng vào `Calls`, ví dụ `scoop install main/git`):
-- `scoop install <bucket>/<name>`: tạo `<scoop>\apps\<name>\current\install.json`. `git` tạo thêm shim; `vscode` tạo thêm `current\data` và `current\bin\code.cmd`. Gói trong `FAKE_FAIL`: exit 1, không tạo gì.
+- `scoop install <bucket>/<name>`: tạo `<scoop>\apps\<name>\current\scoop-install.json`. `git` tạo thêm shim; `vscode` tạo thêm `current\data` và `current\bin\code.cmd`. Gói trong `FAKE_FAIL`: exit 1, không tạo gì.
 - `scoop bucket add <name>`: tạo `<scoop>\buckets\<name>`; thiếu Git thì exit 1; đã có thì exit 2, giống Scoop thật.
 - `code --install-extension` lưu ID để `--list-extensions` trả lại. `git clone <url> <dir>` copy `<root>\repo` vào `<dir>`.
 - `prelude.ps1` định nghĩa function đè cmdlet: `Set-ExecutionPolicy`, `Get-ExecutionPolicy`, `Invoke-RestMethod`, `Get-ItemProperty` (chỉ trả `FAKE_APPS`), `New-Item` (báo lỗi khi tạo symlink nếu `FAKE_NO_SYMLINK=1`, còn lại gọi cmdlet thật). `Invoke-RestMethod -OutFile` ghi ra installer giả, installer này tạo shim `scoop.ps1`.
@@ -124,7 +124,7 @@ Hook có thể chỉ có hiệu lực từ session sau. Kiểm tra thật bằng
 **Interfaces — Produces** (`lib.ps1` chỉ định nghĩa hàm, dot-source không gây tác dụng phụ):
 - `Get-ScoopRoot -> string`: `$env:SCOOP`, không có thì `$env:USERPROFILE\scoop`.
 - `Read-PackageList -Path <string> -> object[]` với `Package`, `Name` (phần sau `/`), `Command`, `App`. Bỏ dòng trống và dòng `#`. Dòng không đúng 3 cột hoặc gói không có dạng `bucket/name` thì throw `packages.txt line <n>: <nội dung>`.
-- `Test-ToolInstalled -Tool <object> -> bool`: `install.json` của Scoop, hoặc lệnh trong PATH (bỏ kết quả nằm trong `\Microsoft\WindowsApps\` khi lệnh là `python`), hoặc DisplayName khớp `App` ở ba nhánh Uninstall (HKLM, HKLM WOW6432Node, HKCU).
+- `Test-ToolInstalled -Tool <object> -> bool`: `scoop-install.json` của Scoop (trước 0.6.0 là `install.json`), hoặc lệnh trong PATH (bỏ kết quả nằm trong `\Microsoft\WindowsApps\` khi lệnh là `python`), hoặc DisplayName khớp `App` ở ba nhánh Uninstall (HKLM, HKLM WOW6432Node, HKCU).
 - `New-Result -Name <string> -Status Installed|Present|Failed [-Detail <string>] -> object`.
 - `Invoke-Scoop -Arguments <string[]> -> int`: đặt `$ErrorActionPreference = 'Continue'` cục bộ, đẩy output ra `Out-Host`, trả exit code.
 
@@ -154,7 +154,7 @@ nerd-fonts/JetBrainsMono-NF |         |
 - [ ] **Step 1: Viết scenario**
   - `list-parses`: file thật có 17 gói, gói đầu là `main/git`, tên gói không trùng.
   - `list-bad-line`: dòng `main/git git` ở dòng 2 → lỗi chứa `line 2`.
-  - `detect-tool`: đúng với từng cách trong ba cách (`FAKE_APPS='Postman x64 12.36.1'` khớp `Postman*`); sai khi không có gì; sai khi `python.exe` chỉ nằm trong `AppData\Local\Microsoft\WindowsApps`; sai khi thư mục app của Scoop có mà thiếu `install.json`.
+  - `detect-tool`: đúng với từng cách trong ba cách (`FAKE_APPS='Postman x64 12.36.1'` khớp `Postman*`); sai khi không có gì; sai khi `python.exe` chỉ nằm trong `AppData\Local\Microsoft\WindowsApps`; sai khi thư mục app của Scoop có mà thiếu `scoop-install.json` và `install.json`.
 - [ ] **Step 2: Chạy, thấy FAIL.** `-Filter list-*` và `-Filter detect-*`
 - [ ] **Step 3: Viết `lib.ps1` và `packages.txt`.**
 - [ ] **Step 4: Chạy lại, thấy PASS.**
@@ -172,7 +172,7 @@ nerd-fonts/JetBrainsMono-NF |         |
 **Interfaces:**
 - Consumes: `New-Result`, `Get-ScoopRoot`.
 - Produces trong `lib.ps1`:
-  - `Get-VsCodeUserDir -> string`: có `<scoop>\apps\vscode\current\install.json` thì `<scoop>\apps\vscode\current\data\user-data\User`, không thì `$env:APPDATA\Code\User`.
+  - `Get-VsCodeUserDir -> string`: có `scoop-install.json` hoặc `install.json` trong `<scoop>\apps\vscode\current` thì `<scoop>\apps\vscode\current\data\user-data\User`, không thì `$env:APPDATA\Code\User`.
   - `Install-ConfigFile -Source <string> -Destination <string> -> void`
   - `Restore-ConfigFiles -> string[]`: đường dẫn các file trả lỗi; rỗng là thành công.
 - `apply-config.ps1` phát ra một result cho mỗi file: `.gitconfig`, `settings.json`, `keybindings.json`. File lỗi thì `Failed`, làm tiếp.
@@ -202,7 +202,7 @@ nerd-fonts/JetBrainsMono-NF |         |
   - `config-rerun-keeps-original`: apply, sửa `settings.json`, apply lại. Có bản timestamp chứa nội dung đã sửa; restore vẫn trả bản gốc đầu tiên.
   - `config-interrupted`: có mục trong `backup.json` nhưng `Destination` vẫn là bản gốc; apply rồi restore trả đúng bản gốc.
   - `config-unicode-home`: như `config-roundtrip` với `-HomeName "Nguy$([char]0x1EC5)n V$([char]0x0103)n A"`.
-  - `config-vscode-portable`: có `install.json` của vscode; settings nằm trong `data\user-data\User`, `%APPDATA%\Code\User` không bị tạo.
+  - `config-vscode-portable`: có `scoop-install.json` của vscode; settings nằm trong `data\user-data\User`, `%APPDATA%\Code\User` không bị tạo.
   - `config-restore-partial`: khóa một file đích bằng `[IO.File]::Open(..., 'None')` trong lúc restore. Exit 1, output nêu tên file đó, file khác đã trả, mục của file lỗi còn trong `backup.json`; chạy lại sau khi mở khóa thì thành công.
   - `config-restore-nothing`: chưa apply lần nào; exit 0, output có `Nothing to restore`.
   - `config-symlink`: cho phép symlink thật. Sau apply file đích là link tới repo. Bản gốc là link tới dotfiles: nội dung dotfiles không đổi, restore tạo lại đúng link. Không có quyền tạo symlink thì SKIP.
