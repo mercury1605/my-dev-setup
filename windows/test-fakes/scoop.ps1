@@ -1,0 +1,30 @@
+# Fake scoop. Lives at <scoop>\shims\scoop.ps1 inside the sandbox.
+Add-Content -LiteralPath $env:FAKE_LOG -Value "scoop $args" -Encoding UTF8
+$root = Split-Path $PSScriptRoot
+$fail = "$env:FAKE_FAIL" -split ';'
+
+if ($args[0] -eq 'install') {
+    foreach ($package in $args | Select-Object -Skip 1 | Where-Object { $_ -notlike '-*' }) {
+        if ($fail -contains $package) { exit 1 }
+        $name = ($package -split '/')[-1]
+        $current = "$root\apps\$name\current"
+        New-Item -ItemType Directory -Force $current | Out-Null
+        Set-Content -LiteralPath "$current\install.json" -Value '{}'
+        if ($name -eq 'git') {
+            Copy-Item -LiteralPath "$env:FAKE_ROOT\fakes\git.cmd" "$root\shims"
+        }
+        if ($name -eq 'vscode') {
+            New-Item -ItemType Directory -Force "$current\data", "$current\bin" | Out-Null
+            Copy-Item -LiteralPath "$env:FAKE_ROOT\fakes\code.cmd" "$current\bin"
+        }
+    }
+}
+
+if ($args[0] -eq 'bucket' -and $args[1] -eq 'add') {
+    $bucket = "$root\buckets\$($args[2])"
+    if (-not (Get-Command git -ErrorAction SilentlyContinue)) { exit 1 }
+    if (Test-Path -LiteralPath $bucket) { exit 2 }
+    if ($fail -contains $args[2]) { exit 1 }
+    New-Item -ItemType Directory -Force $bucket | Out-Null
+}
+exit 0

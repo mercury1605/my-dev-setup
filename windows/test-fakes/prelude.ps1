@@ -1,0 +1,60 @@
+# Dot-sourced before every sandboxed command. Replaces cmdlets that would touch
+# the registry or the network. Child processes started by a script do not get these.
+foreach ($path in $HOME, $env:USERPROFILE, $env:APPDATA) {
+    if (-not $env:FAKE_ROOT -or -not "$path".StartsWith("$env:FAKE_ROOT\", [StringComparison]::OrdinalIgnoreCase)) {
+        throw "Not sandboxed: '$path'"
+    }
+}
+
+$global:FakePolicy = 'Undefined'
+
+function Write-FakeCall([string]$Line) {
+    Add-Content -LiteralPath $env:FAKE_LOG -Value $Line -Encoding UTF8
+}
+
+function Set-ExecutionPolicy {
+    param([Parameter(Position = 0)]$ExecutionPolicy, $Scope, [switch]$Force)
+    Write-FakeCall "Set-ExecutionPolicy $ExecutionPolicy $Scope"
+    $global:FakePolicy = "$ExecutionPolicy"
+}
+
+function Get-ExecutionPolicy {
+    param([Parameter(Position = 0)]$Scope, [switch]$List)
+    $global:FakePolicy
+}
+
+function Invoke-RestMethod {
+    param([Parameter(Position = 0)]$Uri, $OutFile)
+    Write-FakeCall "Invoke-RestMethod $Uri"
+    if (-not $OutFile) { throw 'Fake Invoke-RestMethod only supports -OutFile' }
+    Set-Content -LiteralPath $OutFile -Value @'
+param([switch]$RunAsAdmin)
+Add-Content -LiteralPath $env:FAKE_LOG -Value 'scoop-installer' -Encoding UTF8
+if (";$env:FAKE_FAIL;" -like '*;scoop-installer;*') { exit 1 }
+$shims = "$env:USERPROFILE\scoop\shims"
+New-Item -ItemType Directory -Force $shims | Out-Null
+Copy-Item -LiteralPath "$env:FAKE_ROOT\fakes\scoop.ps1" $shims
+exit 0
+'@
+}
+
+function Get-ItemProperty {
+    $apps = @("$env:FAKE_APPS" -split ';')
+    if (Test-Path -LiteralPath "$env:FAKE_ROOT\fake-apps.txt") {
+        $apps += Get-Content -LiteralPath "$env:FAKE_ROOT\fake-apps.txt"
+    }
+    $apps | Where-Object { $_ } | ForEach-Object { [pscustomobject]@{ DisplayName = $_.Trim() } }
+}
+
+# A simple function, so @args keeps dynamic parameters such as -Target.
+function New-Item {
+    if ($env:FAKE_NO_SYMLINK -eq '1' -and "$args" -match 'SymbolicLink') {
+        for ($i = 0; $i -lt $args.Count - 1; $i++) {
+            if ("$($args[$i])" -match '^-(ErrorAction|EA):?$') { $ErrorActionPreference = $args[$i + 1] }
+        }
+        # Non-terminating, like the real cmdlet without the symlink privilege.
+        Write-Error 'Administrator privilege required for this operation.'
+        return
+    }
+    Microsoft.PowerShell.Management\New-Item @args
+}
