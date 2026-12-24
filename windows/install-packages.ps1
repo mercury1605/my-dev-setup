@@ -20,8 +20,8 @@ Install-Scoop
 # Git comes first: Scoop needs it to add buckets.
 $git = $tools | Where-Object { $_.Name -eq 'git' }
 $result = Install-Package $git
-$result
 if ($result.Status -eq 'Failed') { throw "Git is required: $($result.Detail)" }
+$result
 $failed = $false
 
 foreach ($bucket in $tools | ForEach-Object { $_.Package.Split('/')[0] } | Select-Object -Unique) {

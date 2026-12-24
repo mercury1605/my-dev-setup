@@ -42,7 +42,7 @@ Add `'name' = { ... }` to `$Scenarios` in `windows/test.ps1`:
 ```powershell
 $root = New-Sandbox -Tools 'scoop', 'git'
 $r = Invoke-Sandbox -Root $root -Command '& .\windows\setup.ps1' -Env @{ FAKE_FAIL = 'main/maven' }
-Assert-Equal 1 $r.ExitCode $r.Output
+Assert-True ($r.Output -match '(?m)^  maven  ') $r.Output
 ```
 `$r` has `ExitCode`, `Output` and `Calls` (fake commands run). See it fail before implementing. A new external command needs a fake in `$FakeCommands` and its name in `-Tools`. Keep the file ASCII.
 

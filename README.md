@@ -18,13 +18,13 @@ Already cloned:
 powershell -ExecutionPolicy Bypass -File windows/setup.ps1
 ```
 
-Give the machine back:
+Give the machine back, from any folder (if you cloned somewhere else, use that path):
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File windows/restore.ps1
+powershell -ExecutionPolicy Bypass -File "$HOME\my-dev-setup\windows\restore.ps1"
 ```
 
-Setup prints what it installed, what was already there and what failed. It can be run again and only installs what is missing. The log is `logs/setup.log`.
+Setup prints what it installed, what was already there and what failed. It can be run again: it installs only what is missing, but applies the config again. A config file that was copied rather than linked, and edited since, is replaced by the repo's version; the edited file is kept under a timestamped name in `~\.my-dev-setup\backup`. The log is `logs/setup.log`.
 
 ## Tools
 
@@ -52,7 +52,7 @@ Setup also installs the extensions of `vscode/extensions.txt` and applies `git/.
 
 - **Docker**: needs administrator rights and WSL2. If setup reports it, run `wsl --install` as Administrator, restart and run setup again.
 - **Sign in**: `gh auth login`, Claude Code, Codex, Chrome, Postman.
-- **Execution policy**: Scoop needs `RemoteSigned` for the current user. Setup sets it unless the machine or Group Policy already has a policy; if it warns about that, scripts may not run in a new shell.
+- **Execution policy**: Scoop needs `RemoteSigned` for the current user. Setup sets it when neither the current user nor the machine has a policy, or it is `Restricted`. A Group Policy still wins over it. If setup warns about the policy, scripts may not run in a new shell.
 
 ## Restore: what to know
 

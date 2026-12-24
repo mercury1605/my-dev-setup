@@ -4,6 +4,12 @@
 & {
     $ErrorActionPreference = 'Stop'
 
+    # Checked first: nothing is installed when this folder cannot be used.
+    $repo = "$env:USERPROFILE\my-dev-setup"
+    if ((Test-Path -LiteralPath $repo) -and -not (Test-Path -LiteralPath "$repo\windows\setup.ps1")) {
+        throw "$repo has no windows\setup.ps1. Move that folder away and run this again."
+    }
+
     # For this terminal only: scoop and setup.ps1 are scripts.
     try { Set-ExecutionPolicy Bypass -Scope Process -Force }
     catch { Write-Warning "Could not allow scripts in this terminal: $($_.Exception.Message)" }
@@ -46,7 +52,6 @@
         if (-not (Get-Command scoop -ErrorAction SilentlyContinue)) { throw 'Scoop is still not available after its installer ran' }
     }
 
-    $repo = "$env:USERPROFILE\my-dev-setup"
     # scoop and git write to stderr on success too; that must not stop this script.
     if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
         Write-Host 'Installing Git...'
@@ -59,11 +64,8 @@
         & { $ErrorActionPreference = 'Continue'; git clone $url $repo }
         if ($LASTEXITCODE -ne 0) { throw "git clone $url exited with $LASTEXITCODE" }
     }
-    if (-not (Test-Path -LiteralPath "$repo\windows\setup.ps1")) {
-        throw "$repo has no windows\setup.ps1. Move that folder away and run this again."
-    }
 
     # In this process, not a child one.
     & "$repo\windows\setup.ps1"
-    if ($LASTEXITCODE -ne 0) { throw "Setup did not finish, see the summary above (exit code $LASTEXITCODE)" }
+    if ($LASTEXITCODE -ne 0) { throw 'Setup finished with failures, see the summary above' }
 }

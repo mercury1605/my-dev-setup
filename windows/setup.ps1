@@ -1,5 +1,6 @@
-# Installs the tools, then applies the config. Run it again to do only what is missing.
-# restore.ps1 puts the previous config back.
+# Installs the tools, then applies the config. A rerun installs only what is missing but
+# applies the config again: a copied (not linked) file you edited is replaced, and the edit
+# is kept in ~\.my-dev-setup\backup. restore.ps1 puts the previous config back.
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot\lib.ps1"
 

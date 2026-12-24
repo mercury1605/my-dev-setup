@@ -1268,6 +1268,7 @@ Set-Content -LiteralPath "$HOME\.my-dev-setup\backup\backup.json" -Value '{'
         $r = Invoke-Sandbox -Root $root -Command $command -Env @{ FAKE_FAIL = 'main/git' }
         Assert-Lines $r 'nogit=1 False', 'log=True False', 'early=', 'badstate=1 False'
         Assert-True ($r.Output -match '(?m)^  install-packages  Git is required: ') $r.Output
+        Assert-True ($r.Output -notmatch '(?m)^  git  ') "Git is listed once: $($r.Output)"
         Assert-True ($r.Output -match '(?m)^  apply-config  Cannot use .*backup\.json') $r.Output
     }
     'bootstrap-existing-repo' = {
@@ -1284,7 +1285,7 @@ foreach ($code in 0, 1) {
 '@
         $r = Invoke-Sandbox -Root (New-Sandbox) -Command $command
         Assert-Lines $r 'stub=True Bypass', 'ran0'
-        Assert-True ($r.Output -match '(?m)^error1=.*exit code 1') $r.Output
+        Assert-True ($r.Output -match '(?m)^error1=Setup finished with failures, see the summary above\r?$') $r.Output
         Assert-Equal 'Set-ExecutionPolicy Bypass Process;Set-ExecutionPolicy Bypass Process' ($r.Calls -join ';') 'no install, clone or pull'
     }
     'bootstrap-clone-fails' = {
@@ -1301,6 +1302,11 @@ function Try-Policy($Label, $User, $Machine) {
     Run $Label
     "$Label user=$($global:FakePolicy.CurrentUser)"
 }
+# Known at once, so nothing is installed or changed first.
+$null = New-Item -ItemType Directory "$HOME\my-dev-setup"
+Run other
+"other-calls=$(Test-Path -LiteralPath $env:FAKE_LOG)"
+Remove-Item -LiteralPath "$HOME\my-dev-setup"
 Try-Policy allowed Undefined RemoteSigned
 Try-Policy signed Undefined AllSigned
 Try-Policy both Restricted Restricted
@@ -1308,13 +1314,12 @@ Try-Policy both Restricted Restricted
 "installers=$(@(Get-ChildItem -LiteralPath $env:TEMP -Filter scoop-*.ps1).Count)"
 $env:FAKE_FAIL = 'main/git'; Run nogit
 $env:FAKE_FAIL = 'clone'; Run clone
-$null = New-Item -ItemType Directory "$HOME\my-dev-setup"
-$env:FAKE_FAIL = ''; Run other
 '@
         $r = Invoke-Sandbox -Root (New-Sandbox -Tools @()) -Command $command -Env @{ FAKE_FAIL = 'scoop-installer' }
         Assert-Lines $r 'allowed error=The Scoop installer exited with 1', 'allowed user=Undefined', 'signed user=Undefined',
             'both user=RemoteSigned', 'locked user=Undefined', 'locked error=The Scoop installer exited with 1', 'installers=0'
         $warnings = @($r.Output -split '\r?\n' -match '^warning=')
+        Assert-Lines $r 'other-calls=False'
         Assert-Equal 3 $warnings.Count "warnings for AllSigned and a locked policy only: $($r.Output)"
         Assert-True ($warnings[0] -match 'AllSigned' -and $warnings[1] -match 'this terminal.*policy is locked' -and $warnings[2] -match 'policy is locked') $r.Output
         Assert-True ($r.Output -match "(?m)^nogit error=Git is required") $r.Output
@@ -1323,6 +1328,19 @@ $env:FAKE_FAIL = ''; Run other
         Assert-Equal 1 @($r.Calls -like 'git clone *').Count ($r.Calls -join "`n")
         # Once for 'both', once for 'nogit': the locked case leaves no policy behind.
         Assert-Equal 2 @($r.Calls -like 'Set-ExecutionPolicy RemoteSigned *').Count ($r.Calls -join "`n")
+    }
+    'scripts-scoop-steps' = {
+        # bootstrap.ps1 cannot dot-source lib.ps1, so it holds a copy of these lines.
+        $copies = foreach ($file in "$Repo\windows\lib.ps1", "$Repo\bootstrap.ps1") {
+            $text = @(Get-Content -LiteralPath $file | ForEach-Object { $_.Trim() }) -join "`n"
+            $block = [regex]::Match($text, '(?ms)^\$blocked = .*?Scoop is still not available[^\n]*')
+            Assert-True $block.Success "no Scoop steps in $file"
+            , ($block.Value -split "`n")
+        }
+        $lib, $bootstrap = $copies
+        for ($i = 0; $i -lt [Math]::Max($lib.Count, $bootstrap.Count); $i++) {
+            Assert-True ($lib[$i] -ceq $bootstrap[$i]) "Scoop steps differ: lib.ps1 '$($lib[$i])', bootstrap.ps1 '$($bootstrap[$i])'"
+        }
     }
     'scripts-parse' = {
         $files = Get-ChildItem -LiteralPath $Repo -Recurse -Force -Filter *.ps1 |
