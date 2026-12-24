@@ -12,7 +12,76 @@ function Assert-True([bool]$Condition, [string]$Message) {
 }
 
 function Assert-Equal($Expected, $Actual, [string]$Message) {
-    if ($Expected -ne $Actual) { throw "$Message (expected '$Expected', got '$Actual')" }
+    if ($Expected -is [array] -or $Actual -is [array] -or "$Expected" -cne "$Actual") {
+        throw "$Message (expected '$Expected', got '$Actual')"
+    }
+}
+
+function Skip-Scenario([string]$Reason) {
+    $skip = New-Object Exception $Reason
+    $skip.Data['skip'] = $true
+    throw $skip
+}
+
+function Invoke-Scenario([string]$Name, [scriptblock]$Body) {
+    $script:Sandboxes = @()
+    $keep = $false
+    try {
+        $null = & $Body
+        "PASS $Current $Name"
+    } catch {
+        if ($_.Exception.Data['skip']) {
+            "SKIP $Current $Name ($($_.Exception.Message))"
+        } else {
+            $keep = $true
+            "FAIL $Current $Name"
+            "  $($_.Exception.Message)"
+        }
+    }
+    foreach ($root in $script:Sandboxes) {
+        if ($keep) { "  sandbox kept: $root"; continue }
+        try { Remove-Item -LiteralPath $root -Recurse -Force }
+        catch { "  WARNING: could not remove $root : $($_.Exception.Message)" }
+    }
+}
+
+# Calls that redirection cannot keep inside the sandbox.
+# ponytail: line regex, so a comment naming one is rejected too.
+function Get-ForbiddenCalls([string]$Path) {
+    $pattern = '(?<![\w-])(Invoke-WebRequest|iwr|Set-ItemProperty|New-ItemProperty|setx|(reg|curl|wsl)\.exe)(?![\w-])|SetEnvironmentVariable|GetFolderPath'
+    $files = @(Get-ChildItem -Path "$Path\windows\*.ps1", "$Path\bootstrap.ps1" -ErrorAction SilentlyContinue |
+        Where-Object { $_.FullName -ne "$Path\windows\test.ps1" })
+    if ($files) {
+        $files | Select-String -Pattern $pattern | ForEach-Object { "$($_.Path):$($_.LineNumber): $($_.Matches[0].Value)" }
+    }
+}
+
+# Waits for a child from Start-Child. The limit covers its output too: a
+# background process keeps the pipes open after the child has exited.
+function Wait-Child($Child, [int]$Seconds) {
+    $process = $Child.Process
+    $pipes = [Threading.Tasks.Task[]]@($Child.Out, $Child.Err)
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    $done = $process.WaitForExit($Seconds * 1000) -and
+        [Threading.Tasks.Task]::WaitAll($pipes, [int][Math]::Max(0, $Seconds * 1000 - $clock.ElapsedMilliseconds))
+    if (-not $done) {
+        Stop-Descendants $process.Id $process.StartTime
+        if (-not $process.HasExited) { $process.Kill() }
+        # ponytail: an orphan behind an exited parent is not found; give up on its output.
+        $null = [Threading.Tasks.Task]::WaitAll($pipes, 5000)
+    }
+    $output = -join ($pipes | Where-Object { $_.IsCompleted } | ForEach-Object { $_.Result })
+    if (-not $done) { $output += "`nTIMEOUT after ${Seconds}s`n" }
+    @{ TimedOut = -not $done; Output = $output }
+}
+
+# The creation time check guards against a reused parent id.
+function Stop-Descendants([int]$Id, [datetime]$Since) {
+    foreach ($item in Get-CimInstance Win32_Process -Filter "ParentProcessId=$Id") {
+        if ($item.CreationDate -lt $Since) { continue }
+        Stop-Descendants $item.ProcessId $item.CreationDate
+        Stop-Process -Id $item.ProcessId -Force -ErrorAction SilentlyContinue
+    }
 }
 
 # Fake native commands. %~1 keeps quoted and unquoted arguments alike.
@@ -79,7 +148,8 @@ function Invoke-Sandbox {
     param(
         [Parameter(Mandatory)][string]$Root,
         [Parameter(Mandatory)][string]$Command,
-        [hashtable]$Env = @{}
+        [hashtable]$Env = @{},
+        [int]$TimeoutSeconds = 45
     )
     $userHome = Join-Path $Root (Get-Content -LiteralPath "$Root\home-name" -Encoding UTF8)
     $log = "$Root\calls.log"
@@ -88,9 +158,10 @@ function Invoke-Sandbox {
     # UTF-8 with BOM, or 5.1 misreads non-ASCII paths.
     $run = @"
 [Console]::OutputEncoding = New-Object Text.UTF8Encoding `$false
-trap { [Console]::Out.WriteLine((`$_ | Out-String)); exit 1 }
-. '$Root\repo\windows\test-fakes\prelude.ps1'
+try { . '$Root\repo\windows\test-fakes\prelude.ps1' } catch { [Console]::Out.WriteLine((`$_ | Out-String)); exit 1 }
+`$global:LASTEXITCODE = 0
 $Command
+exit `$LASTEXITCODE
 "@
     [IO.File]::WriteAllText("$Root\run.ps1", $run, (New-Object Text.UTF8Encoding $true))
 
@@ -119,22 +190,15 @@ $Command
     foreach ($name in $Env.Keys) { $vars[$name] = $Env[$name] }
 
     $child = Start-Child $info
-    $timedOut = -not $child.Process.WaitForExit(45000)
-    if ($timedOut) {
-        # The whole tree: grandchildren keep the output pipes open.
-        & "$env:WINDIR\System32\taskkill.exe" /t /f /pid $child.Process.Id | Out-Null
-        $child.Process.WaitForExit()
-    }
-    $output = $child.Out.Result + $child.Err.Result
-    if ($timedOut) { $output += "`nTIMEOUT after 45s" }
+    $result = Wait-Child $child $TimeoutSeconds
     [pscustomobject]@{
-        ExitCode = if ($timedOut) { -1 } else { $child.Process.ExitCode }
-        Output   = $output
+        ExitCode = if ($result.TimedOut) { -1 } else { $child.Process.ExitCode }
+        Output   = $result.Output
         Calls    = @(if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log -Encoding UTF8 | ForEach-Object { $_.TrimEnd() } })
     }
 }
 
-# Tasks add scenarios here. Throw 'SKIP: <reason>' to skip one.
+# Tasks add scenarios here. Call Skip-Scenario to skip one.
 $Scenarios = [ordered]@{
     'sandbox-is-isolated' = {
         $root = New-Sandbox
@@ -145,6 +209,73 @@ $Scenarios = [ordered]@{
     }
     'sandbox-reports-exit-code' = {
         Assert-Equal 3 (Invoke-Sandbox -Root (New-Sandbox) -Command 'exit 3').ExitCode 'exit code'
+        $root = New-Sandbox
+        Set-Content -LiteralPath "$root\repo\inner.ps1" -Value 'exit 1'
+        Assert-Equal 1 (Invoke-Sandbox -Root $root -Command '& .\inner.ps1; "after"').ExitCode 'exit code of a script'
+        Assert-Equal 2 (Invoke-Sandbox -Root $root -Command 'scoop bucket add x; scoop bucket add x').ExitCode 'exit code of a last native command'
+    }
+    'sandbox-errors-match-real-shell' = {
+        $root = New-Sandbox
+        Set-Content -LiteralPath "$root\repo\lax.ps1" -Value "[int]::Parse('x'); 'continued'"
+        $r = Invoke-Sandbox -Root $root -Command '& .\lax.ps1'
+        Assert-True ($r.Output -match '(?m)^continued') "script without Stop must continue: $($r.Output)"
+        Assert-Equal 0 $r.ExitCode $r.Output
+        $r = Invoke-Sandbox -Root $root -Command "`$ErrorActionPreference = 'Stop'; & .\lax.ps1"
+        Assert-True ($r.ExitCode -ne 0 -and $r.Output -notmatch '(?m)^continued') "Stop must end the run: $($r.Output)"
+        $r = Invoke-Sandbox -Root $root -Command "throw 'boom'; 'continued'"
+        Assert-True ($r.ExitCode -ne 0 -and $r.Output -match 'boom') "throw must fail: $($r.Output)"
+    }
+    'sandbox-limits-background-processes' = {
+        $command = '$i = New-Object Diagnostics.ProcessStartInfo ping.exe, "-n 40 127.0.0.1"; $i.UseShellExecute = $false; "ping=$([Diagnostics.Process]::Start($i).Id)"; exit 0'
+        $clock = [Diagnostics.Stopwatch]::StartNew()
+        $r = Invoke-Sandbox -Root (New-Sandbox) -Command $command -TimeoutSeconds 10
+        Assert-True ($clock.Elapsed.TotalSeconds -lt 25) "waited $($clock.Elapsed.TotalSeconds)s"
+        Assert-Equal -1 $r.ExitCode $r.Output
+        Assert-True ($r.Output -match 'TIMEOUT') $r.Output
+        Assert-True ($r.Output -match '(?m)^ping=(\d+)') $r.Output
+        Assert-True (-not (Get-Process -Id $Matches[1] -ErrorAction SilentlyContinue)) 'background process must be killed'
+    }
+    'harness-stops-recursion' = {
+        # The filter matches nothing, so even without the guard the fan-out ends at once.
+        $info = [Diagnostics.ProcessStartInfo]::new((Get-Process -Id $PID).Path)
+        $info.Arguments = "-NoProfile -ExecutionPolicy Bypass -File `"$PSScriptRoot\test.ps1`" -Shell both -Filter nothing-*"
+        $info.EnvironmentVariables['MDS_TEST_CHILD'] = '1'
+        $info.EnvironmentVariables.Remove('PSModulePath')
+        $child = Start-Child $info
+        Assert-True ($child.Process.WaitForExit(30000)) 'guarded harness must exit quickly'
+        $output = $child.Out.Result + $child.Err.Result
+        Assert-True ($child.Process.ExitCode -ne 0) $output
+        Assert-True ($output -match 'harness child' -and $output -notmatch 'no scenario') "guard did not fire: $output"
+    }
+    'harness-asserts' = {
+        foreach ($case in @(0, ''), @(@(), 'x'), @('x', @()), @('a', 'A')) {
+            $threw = $false
+            try { Assert-Equal $case[0] $case[1] 'm' } catch { $threw = $true }
+            Assert-True $threw "Assert-Equal accepted '$($case[0])' and '$($case[1])'"
+        }
+        Assert-Equal 3 3 'm'
+    }
+    'harness-skip' = {
+        $out = @(Invoke-Scenario 'x' { Skip-Scenario 'no symlinks' })
+        Assert-True ($out[0] -ceq "SKIP $Current x (no symlinks)") ($out -join "`n")
+        $out = @(Invoke-Scenario 'y' { throw 'SKIP: from script output' })
+        Assert-True ($out[0] -ceq "FAIL $Current y") ($out -join "`n")
+    }
+    'scripts-patterns' = {
+        $root = New-Sandbox -Tools @()
+        $fixture = "$root\fixture"
+        $null = New-Item -ItemType Directory -Force "$fixture\windows\test-fakes"
+        $banned = 'Invoke-WebRequest x', 'iwr x', "[Environment]::SetEnvironmentVariable('a','b','User')", 'Set-ItemProperty x',
+            'New-ItemProperty x', "[Environment]::GetFolderPath('UserProfile')", 'reg.exe add x', 'setx a b', 'curl.exe x', 'wsl.exe --status'
+        Set-Content -LiteralPath "$fixture\windows\a.ps1" -Value $banned
+        Set-Content -LiteralPath "$fixture\bootstrap.ps1" -Value '# ok', 'iwr x'
+        Set-Content -LiteralPath "$fixture\windows\test.ps1" -Value 'iwr x'
+        Set-Content -LiteralPath "$fixture\windows\test-fakes\b.ps1" -Value 'iwr x'
+        Set-Content -LiteralPath "$fixture\windows\ok.ps1" -Value 'Invoke-RestMethod x -OutFile y; wsl --status; Get-ItemProperty x; $registry = 1'
+        $found = @(Get-ForbiddenCalls $fixture)
+        Assert-Equal ($banned.Count + 1) $found.Count ($found -join "`n")
+        foreach ($line in 1..$banned.Count) { Assert-True (($found -join "`n") -match "a\.ps1:${line}:") "line $line not reported" }
+        Assert-True (($found -join "`n") -match 'bootstrap\.ps1:2:') ($found -join "`n")
     }
     'sandbox-refuses-real-home' = {
         $r = Invoke-Sandbox -Root (New-Sandbox) -Command '"ran"' -Env @{ APPDATA = $env:APPDATA }
@@ -166,6 +297,7 @@ scoop bucket add extras; "bucket-without-git=$LASTEXITCODE"
 scoop install main/git; "git=$LASTEXITCODE"
 scoop bucket add extras; "bucket=$LASTEXITCODE"
 scoop bucket add extras; "bucket-again=$LASTEXITCODE"
+scoop install java/temurin21-jdk; "no-bucket=$LASTEXITCODE"
 scoop install main/maven; "maven=$LASTEXITCODE $(Test-Path "$HOME\scoop\apps\maven")"
 scoop install extras/vscode
 $code = "$HOME\scoop\apps\vscode\current\bin\code.cmd"
@@ -179,7 +311,7 @@ try { New-Item -ItemType SymbolicLink -Path "$HOME\link" -Target $code -ErrorAct
 wsl --status; "wsl=$LASTEXITCODE"
 '@
         $r = Invoke-Sandbox -Root $root -Command $command -Env @{ FAKE_FAIL = 'main/maven;a.bad'; FAKE_APPS = 'Postman x64 1;Other'; FAKE_NO_SYMLINK = '1'; FAKE_NO_WSL = '1' }
-        foreach ($line in 'before=False', 'policy=Undefined', 'policy=RemoteSigned', 'bucket-without-git=1', 'git=0', 'bucket=0', 'bucket-again=2',
+        foreach ($line in 'before=False', 'policy=Undefined', 'policy=RemoteSigned', 'bucket-without-git=1', 'git=0', 'bucket=0', 'bucket-again=2', 'no-bucket=1',
             'maven=1 False', 'data=True', 'ext=0', 'ext-bad=1', 'list=a.ok', 'clone=0 True', 'apps=Postman x64 1,Other', 'link=refused', 'wsl=1') {
             Assert-True ($r.Output -match "(?m)^$([regex]::Escape($line))\r?$") "missing '$line' in:`n$($r.Output)"
         }
@@ -202,6 +334,7 @@ wsl --status; "wsl=$LASTEXITCODE"
             if ($errors) { "$($file.FullName): $($errors[0].Message)" }
             if ([IO.File]::ReadAllBytes($file.FullName) -gt 127) { "$($file.FullName): non-ASCII" }
         }
+        $bad = @($bad) + @(Get-ForbiddenCalls $Repo)
         Assert-True (-not $bad) ($bad -join "`n")
     }
 }
@@ -227,6 +360,8 @@ function Start-Child([Diagnostics.ProcessStartInfo]$Info) {
 
 $targets = @(if ($Shell -eq 'both') { 'powershell', 'pwsh' } else { $Shell })
 if ($targets.Count -gt 1 -or $targets[0] -ne $Current) {
+    # Independent of the comparison above: a harness child never starts another.
+    if ($env:MDS_TEST_CHILD) { throw 'Refusing to start a harness from a harness child (MDS_TEST_CHILD is set).' }
     $children = foreach ($target in $targets) {
         $command = Get-Command $target -ErrorAction SilentlyContinue
         if (-not $command) { Write-Host "SKIP $target *"; continue }
@@ -234,13 +369,14 @@ if ($targets.Count -gt 1 -or $targets[0] -ne $Current) {
         $info.Arguments = "-NoProfile -ExecutionPolicy Bypass -File `"$PSCommandPath`" -Shell $target -Filter `"$Filter`""
         # A PSModulePath from the other edition breaks module loading.
         $info.EnvironmentVariables.Remove('PSModulePath')
+        $info.EnvironmentVariables['MDS_TEST_CHILD'] = '1'
         Start-Child $info
     }
     $exit = 0
     foreach ($child in $children) {
-        $child.Process.WaitForExit()
-        Write-Host -NoNewline ($child.Out.Result + $child.Err.Result)
-        if ($child.Process.ExitCode -ne 0) { $exit = 1 }
+        $result = Wait-Child $child 300
+        Write-Host -NoNewline $result.Output
+        if ($result.TimedOut -or $child.Process.ExitCode -ne 0) { $exit = 1 }
     }
     exit $exit
 }
@@ -250,26 +386,9 @@ $failed = $false
 $names = @($Scenarios.Keys | Where-Object { $_ -like $Filter })
 if (-not $names) { "FAIL $Current no scenario matches '$Filter'"; $failed = $true }
 foreach ($name in $names) {
-    $script:Sandboxes = @()
-    $keep = $false
-    try {
-        $null = & $Scenarios[$name]
-        "PASS $Current $name"
-    } catch {
-        if ($_.Exception.Message -like 'SKIP:*') {
-            "SKIP $Current $name"
-        } else {
-            $failed = $true
-            $keep = $true
-            "FAIL $Current $name"
-            "  $($_.Exception.Message)"
-        }
-    }
-    foreach ($root in $script:Sandboxes) {
-        if ($keep) { "  sandbox kept: $root"; continue }
-        try { Remove-Item -LiteralPath $root -Recurse -Force }
-        catch { "  WARNING: could not remove $root : $($_.Exception.Message)" }
-    }
+    $lines = @(Invoke-Scenario $name $Scenarios[$name])
+    $lines
+    if ($lines -match '^FAIL') { $failed = $true }
 }
 
 $changed = Compare-Object $before @(Get-RealState)

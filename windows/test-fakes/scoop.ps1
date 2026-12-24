@@ -6,7 +6,8 @@ $fail = "$env:FAKE_FAIL" -split ';'
 if ($args[0] -eq 'install') {
     foreach ($package in $args | Select-Object -Skip 1 | Where-Object { $_ -notlike '-*' }) {
         if ($fail -contains $package) { exit 1 }
-        $name = ($package -split '/')[-1]
+        $bucket, $name = if ($package -like '*/*') { $package -split '/' } else { 'main', $package }
+        if ($bucket -ne 'main' -and -not (Test-Path -LiteralPath "$root\buckets\$bucket")) { exit 1 }
         $current = "$root\apps\$name\current"
         New-Item -ItemType Directory -Force $current | Out-Null
         Set-Content -LiteralPath "$current\install.json" -Value '{}'
