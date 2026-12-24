@@ -6,7 +6,8 @@ foreach ($path in $HOME, $env:USERPROFILE, $env:APPDATA) {
     }
 }
 
-$global:FakePolicy = 'Undefined'
+# Per scope. CurrentUser wins over LocalMachine, as in the real cmdlet.
+$global:FakePolicy = @{ CurrentUser = 'Undefined'; LocalMachine = 'Undefined' }
 
 function Write-FakeCall([string]$Line) {
     Add-Content -LiteralPath $env:FAKE_LOG -Value $Line -Encoding UTF8
@@ -15,12 +16,12 @@ function Write-FakeCall([string]$Line) {
 function Set-ExecutionPolicy {
     param([Parameter(Position = 0)]$ExecutionPolicy, $Scope, [switch]$Force)
     Write-FakeCall "Set-ExecutionPolicy $ExecutionPolicy $Scope"
-    $global:FakePolicy = "$ExecutionPolicy"
+    $global:FakePolicy["$Scope"] = "$ExecutionPolicy"
 }
 
 function Get-ExecutionPolicy {
     param([Parameter(Position = 0)]$Scope, [switch]$List)
-    $global:FakePolicy
+    $global:FakePolicy["$Scope"]
 }
 
 function Invoke-RestMethod {
@@ -31,6 +32,8 @@ function Invoke-RestMethod {
 param([switch]$RunAsAdmin)
 Add-Content -LiteralPath $env:FAKE_LOG -Value 'scoop-installer' -Encoding UTF8
 if (";$env:FAKE_FAIL;" -like '*;scoop-installer;*') { exit 1 }
+# The real installer refuses a Scoop folder that is not empty.
+if (Get-ChildItem -LiteralPath "$env:USERPROFILE\scoop" -Force -ErrorAction SilentlyContinue) { exit 1 }
 $shims = "$env:USERPROFILE\scoop\shims"
 New-Item -ItemType Directory -Force $shims | Out-Null
 Copy-Item -LiteralPath "$env:FAKE_ROOT\fakes\scoop.ps1" $shims

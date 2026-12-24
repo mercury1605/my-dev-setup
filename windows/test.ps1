@@ -100,7 +100,11 @@ echo ;%FAKE_FAIL%;| findstr /l /i /c:";clone;" >nul && exit /b 1
 xcopy /e /i /q /y "%FAKE_ROOT%\repo" "%~3" >nul
 '@
     code = @'
-if "%~1"=="--list-extensions" if exist "%FAKE_ROOT%\extensions" type "%FAKE_ROOT%\extensions"
+if not "%~1"=="--list-extensions" goto install
+echo ;%FAKE_FAIL%;| findstr /l /i /c:";list-extensions;" >nul && exit /b 1
+if exist "%FAKE_ROOT%\extensions" type "%FAKE_ROOT%\extensions"
+exit /b 0
+:install
 if not "%~1"=="--install-extension" exit /b 0
 echo ;%FAKE_FAIL%;| findstr /l /i /c:";%~2;" >nul && exit /b 1
 >>"%FAKE_ROOT%\extensions" echo %~2
@@ -1067,7 +1071,9 @@ Link $git "$HOME\gone"
     }
     'install-partial' = {
         # Present tools, three ways for a package to fail and a bucket that fails.
+        # Scoop is installed, but the terminal is older than it: no shims on PATH.
         $command = @'
+$env:PATH = ($env:PATH -split ';' | Where-Object { $_ -notlike '*\scoop\shims' }) -join ';'
 & .\windows\install-packages.ps1 | ForEach-Object { "R $($_.Name)=$($_.Status) $($_.Detail)" }
 "exit=$LASTEXITCODE"
 '@
@@ -1081,6 +1087,7 @@ Link $git "$HOME\gone"
         }
         $calls = $r.Calls -join "`n"
         Assert-True ($calls -notmatch 'install \S*(git|googlechrome|postman)(\r?\n|$)') "present tools were installed: $calls"
+        Assert-True ($r.Calls -notcontains 'scoop-installer') "the installer ran over an installed Scoop: $calls"
     }
     'install-required' = {
         $command = @'
@@ -1092,15 +1099,32 @@ Link $git "$HOME\gone"
         Assert-True ($r.Output -match 'Git is required') $r.Output
         Assert-Equal 'scoop install main/git' ($r.Calls -join ';') 'nothing after Git'
 
-        # Set-ExecutionPolicy throws and changes nothing: a warning, then the installer.
+        # The installer fails every time, so one process can try several policies.
+        # Last, Set-ExecutionPolicy throws and changes nothing.
         $root = New-Sandbox -Tools @()
-        $command = "function Set-ExecutionPolicy { throw 'policy is locked' }`n" + @'
-try { & .\windows\install-packages.ps1 } catch { "error=$($_.Exception.Message)" }
+        $command = @'
+function Write-Warning($Message) { "warning=$Message" }
+function Try-Policy($Label, $User, $Machine) {
+    $global:FakePolicy.CurrentUser = $User
+    $global:FakePolicy.LocalMachine = $Machine
+    try { & .\windows\install-packages.ps1 } catch { "$Label error=$($_.Exception.Message)" }
+    "$Label user=$($global:FakePolicy.CurrentUser)"
+}
+Try-Policy allowed Undefined RemoteSigned
+Try-Policy signed Undefined AllSigned
+Try-Policy both Restricted Restricted
+function Set-ExecutionPolicy { throw 'policy is locked' }
+Try-Policy locked Undefined Undefined
 "installers=$(@(Get-ChildItem -LiteralPath $env:TEMP -Filter scoop-*.ps1).Count)"
 '@
         $r = Invoke-Sandbox -Root $root -Command $command -Env @{ FAKE_FAIL = 'scoop-installer' }
-        Assert-Lines $r 'error=The Scoop installer exited with 1', 'installers=0'
-        Assert-True ($r.Output -match 'policy is locked') "policy failure must be reported: $($r.Output)"
+        Assert-Lines $r 'allowed error=The Scoop installer exited with 1', 'allowed user=Undefined', 'signed user=Undefined',
+            'both user=RemoteSigned', 'locked user=Undefined', 'locked error=The Scoop installer exited with 1', 'installers=0'
+        $warnings = @($r.Output -split '\r?\n' -match '^warning=')
+        Assert-Equal 2 $warnings.Count "warnings for AllSigned and a locked policy only: $($r.Output)"
+        Assert-True ($warnings[0] -match 'AllSigned') $r.Output
+        Assert-True ($warnings[1] -match 'policy is locked') $r.Output
+        Assert-Equal 1 @($r.Calls -like 'Set-ExecutionPolicy *').Count ($r.Calls -join "`n")
         Assert-True (-not @($r.Calls -like 'scoop install *')) ($r.Calls -join "`n")
     }
     'docker-blocked' = {
@@ -1133,7 +1157,9 @@ Run
         $root = New-Sandbox
         Set-Content -LiteralPath "$root\extensions" -Value 'VSCodeVim.Vim'
         $command = @'
-function Run($Label) { & .\windows\install-vscode-extensions.ps1 | ForEach-Object { "$Label $($_.Name)=$($_.Status)" }; "$Label exit=$LASTEXITCODE" }
+function Run($Label) { & .\windows\install-vscode-extensions.ps1 | ForEach-Object { "$Label $($_.Name)=$($_.Status)"; if ($_.Name -eq 'code') { "$Label detail=$($_.Detail)" } }; "$Label exit=$LASTEXITCODE" }
+Run unlisted
+$env:FAKE_FAIL = 'redhat.java'
 Run first
 $env:FAKE_FAIL = ''
 Run second
@@ -1145,10 +1171,12 @@ Run scoop
 Remove-Item -LiteralPath "$bin\code.cmd"
 Run none
 '@
-        $r = Invoke-Sandbox -Root $root -Command $command -Env @{ FAKE_FAIL = 'redhat.java' }
+        $r = Invoke-Sandbox -Root $root -Command $command -Env @{ FAKE_FAIL = 'list-extensions' }
         $ids = @([IO.File]::ReadAllLines("$root\repo\vscode\extensions.txt") | Where-Object { $_ })
         Assert-Lines $r 'first redhat.java=Failed', 'first vscodevim.vim=Present', 'first exit=1', 'second redhat.java=Installed',
-            'second exit=0', 'scoop redhat.java=Present', 'scoop exit=0', 'none code=Failed', 'none exit=1', 'Installing extension redhat.java...'
+            'second exit=0', 'scoop redhat.java=Present', 'scoop exit=0', 'none code=Failed', 'none exit=1', 'Installing extension redhat.java...',
+            'unlisted code=Failed', 'unlisted exit=1', 'none detail=The code command was not found'
+        Assert-Equal 1 @([regex]::Matches($r.Output, '(?m)^unlisted \S+=(Installed|Present|Failed)')).Count "nothing may be installed: $($r.Output)"
         foreach ($case in @('first', 'Installed', ($ids.Count - 2)), @('second', 'Present', ($ids.Count - 1)), @('scoop', 'Present', $ids.Count)) {
             Assert-Equal $case[2] @([regex]::Matches($r.Output, "(?m)^$($case[0]) \S+=$($case[1])\r?$")).Count "$($case[0]) $($case[1]): $($r.Output)"
         }

@@ -2,7 +2,7 @@
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot\lib.ps1"
 
-# The empty line answers the "press any key" prompt that wsl shows when WSL is missing.
+# Piped input makes wsl non-interactive, so it cannot stop at a "press any key" prompt.
 function Test-Wsl {
     if (-not (Get-Command wsl -ErrorAction SilentlyContinue)) { return $false }
     '' | wsl --status | Out-Null

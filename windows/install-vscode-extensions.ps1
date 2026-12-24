@@ -5,11 +5,16 @@ $ErrorActionPreference = 'Stop'
 $code = (Get-Command code -CommandType Application, ExternalScript -ErrorAction SilentlyContinue | Select-Object -First 1).Source
 if (-not $code) { $code = "$(Get-ScoopRoot)\apps\vscode\current\bin\code.cmd" }
 if (-not (Test-Path -LiteralPath $code)) {
-    New-Result -Name code -Status Failed -Detail 'VS Code was not found, so no extension was installed'
+    New-Result -Name code -Status Failed -Detail 'The code command was not found'
     exit 1
 }
 
 $present = @(& $code --list-extensions)
+# Without the list, installed extensions cannot be told from missing ones.
+if ($LASTEXITCODE -ne 0) {
+    New-Result -Name code -Status Failed -Detail "code --list-extensions exited with $LASTEXITCODE, so no extension was installed"
+    exit 1
+}
 $failed = $false
 foreach ($id in Get-Content -LiteralPath "$(Split-Path $PSScriptRoot)\vscode\extensions.txt" | Where-Object { $_.Trim() }) {
     $id = $id.Trim()

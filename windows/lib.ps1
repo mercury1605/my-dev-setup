@@ -64,17 +64,26 @@ function Invoke-Scoop([Parameter(Mandatory)][string[]]$Arguments) {
 # bootstrap.ps1 repeats these steps because it runs through iex; keep the two in step.
 function Install-Scoop {
     $ErrorActionPreference = 'Stop'
+    # A terminal older than the Scoop install does not have its shims on PATH.
+    $shims = "$(Get-ScoopRoot)\shims"
+    if (($env:PATH -split ';') -notcontains $shims) { $env:PATH += ";$shims" }
     if (Get-Command scoop -ErrorAction SilentlyContinue) { return }
     Write-Host 'Installing Scoop...'
 
     $blocked = 'Undefined', 'Restricted'
-    if ($blocked -contains "$(Get-ExecutionPolicy -Scope CurrentUser)") {
+    $policy = "$(Get-ExecutionPolicy -Scope CurrentUser)"
+    $machine = "$(Get-ExecutionPolicy -Scope LocalMachine)"
+    $reason = ''
+    # A policy the owner set for the machine is not overridden.
+    if ($blocked -contains $policy -and $blocked -contains $machine) {
         # Under a Process-scope Bypass this throws although it wrote the value, so read it back.
-        $reason = ''
         try { Set-ExecutionPolicy RemoteSigned -Scope CurrentUser -Force } catch { $reason = $_.Exception.Message }
-        if ($blocked -contains "$(Get-ExecutionPolicy -Scope CurrentUser)") {
-            Write-Warning "Could not set the execution policy to RemoteSigned, scoop may not run in a new shell. $reason"
-        }
+        $policy = "$(Get-ExecutionPolicy -Scope CurrentUser)"
+    }
+    # CurrentUser wins over LocalMachine. Group Policy wins over both and is left alone.
+    if ($policy -eq 'Undefined') { $policy = $machine }
+    if (($blocked + 'AllSigned') -contains $policy) {
+        Write-Warning "The execution policy is $policy, so scoop may not run in a new shell. $reason"
     }
 
     $installer = "$env:TEMP\scoop-$([IO.Path]::GetRandomFileName()).ps1"
@@ -90,7 +99,6 @@ function Install-Scoop {
         if (Test-Path -LiteralPath $installer) { Remove-Item -LiteralPath $installer }
     }
 
-    $env:PATH += ";$(Get-ScoopRoot)\shims"
     if (-not (Get-Command scoop -ErrorAction SilentlyContinue)) { throw 'Scoop is still not available after its installer ran' }
 }
 
