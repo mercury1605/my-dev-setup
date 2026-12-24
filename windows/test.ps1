@@ -12,7 +12,7 @@ function Assert-True([bool]$Condition, [string]$Message) {
 }
 
 function Assert-Equal($Expected, $Actual, [string]$Message) {
-    if ($Expected -is [array] -or $Actual -is [array] -or "$Expected" -cne "$Actual") {
+    if ($Expected -is [array] -or $Actual -is [array] -or ($null -eq $Expected) -ne ($null -eq $Actual) -or "$Expected" -cne "$Actual") {
         throw "$Message (expected '$Expected', got '$Actual')"
     }
 }
@@ -48,9 +48,9 @@ function Invoke-Scenario([string]$Name, [scriptblock]$Body) {
 # Calls that redirection cannot keep inside the sandbox.
 # ponytail: line regex, so a comment naming one is rejected too.
 function Get-ForbiddenCalls([string]$Path) {
-    $pattern = '(?<![\w-])(Invoke-WebRequest|iwr|Set-ItemProperty|New-ItemProperty|setx|(reg|curl|wsl)\.exe)(?![\w-])|SetEnvironmentVariable|GetFolderPath'
+    $pattern = '(?<![\w$-])(Invoke-WebRequest|iwr|wget|(Set|New|Remove)-ItemProperty|setx|(reg|curl)(\.exe)?|wsl\.exe)(?![\w-])|SetEnvironmentVariable|GetFolderPath'
     $files = @(Get-ChildItem -Path "$Path\windows\*.ps1", "$Path\bootstrap.ps1" -ErrorAction SilentlyContinue |
-        Where-Object { $_.FullName -ne "$Path\windows\test.ps1" })
+        Where-Object { $_.Name -ne 'test.ps1' })
     if ($files) {
         $files | Select-String -Pattern $pattern | ForEach-Object { "$($_.Path):$($_.LineNumber): $($_.Matches[0].Value)" }
     }
@@ -65,8 +65,9 @@ function Wait-Child($Child, [int]$Seconds) {
     $done = $process.WaitForExit($Seconds * 1000) -and
         [Threading.Tasks.Task]::WaitAll($pipes, [int][Math]::Max(0, $Seconds * 1000 - $clock.ElapsedMilliseconds))
     if (-not $done) {
-        Stop-Descendants $process.Id $process.StartTime
+        $since = $process.StartTime
         if (-not $process.HasExited) { $process.Kill() }
+        Stop-Descendants $process.Id $since
         # ponytail: an orphan behind an exited parent is not found; give up on its output.
         $null = [Threading.Tasks.Task]::WaitAll($pipes, 5000)
     }
@@ -75,12 +76,13 @@ function Wait-Child($Child, [int]$Seconds) {
     @{ TimedOut = -not $done; Output = $output }
 }
 
+# Parents die before their children are listed, so they cannot start new ones.
 # The creation time check guards against a reused parent id.
 function Stop-Descendants([int]$Id, [datetime]$Since) {
     foreach ($item in Get-CimInstance Win32_Process -Filter "ParentProcessId=$Id") {
         if ($item.CreationDate -lt $Since) { continue }
-        Stop-Descendants $item.ProcessId $item.CreationDate
         Stop-Process -Id $item.ProcessId -Force -ErrorAction SilentlyContinue
+        Stop-Descendants $item.ProcessId $item.CreationDate
     }
 }
 
@@ -246,6 +248,10 @@ $Scenarios = [ordered]@{
         $output = $child.Out.Result + $child.Err.Result
         Assert-True ($child.Process.ExitCode -ne 0) $output
         Assert-True ($output -match 'harness child' -and $output -notmatch 'no scenario') "guard did not fire: $output"
+        # The fan-out must mark its children. LastIndexOf skips the text of this check.
+        $source = [IO.File]::ReadAllText("$PSScriptRoot\test.ps1")
+        $fanOut = $source.Substring($source.LastIndexOf('$targets = @('))
+        Assert-True ($fanOut.Contains("`$info.EnvironmentVariables['MDS_TEST_CHILD'] = '1'")) 'fan-out does not mark its children'
     }
     'harness-asserts' = {
         foreach ($case in @(0, ''), @(@(), 'x'), @('x', @()), @('a', 'A')) {
@@ -253,7 +259,11 @@ $Scenarios = [ordered]@{
             try { Assert-Equal $case[0] $case[1] 'm' } catch { $threw = $true }
             Assert-True $threw "Assert-Equal accepted '$($case[0])' and '$($case[1])'"
         }
+        $threw = $false
+        try { Assert-Equal '' $null 'm' } catch { $threw = $true }
+        Assert-True $threw "Assert-Equal accepted '' and null"
         Assert-Equal 3 3 'm'
+        Assert-Equal $null $null 'm'
     }
     'harness-skip' = {
         $out = @(Invoke-Scenario 'x' { Skip-Scenario 'no symlinks' })
@@ -266,16 +276,19 @@ $Scenarios = [ordered]@{
         $fixture = "$root\fixture"
         $null = New-Item -ItemType Directory -Force "$fixture\windows\test-fakes"
         $banned = 'Invoke-WebRequest x', 'iwr x', "[Environment]::SetEnvironmentVariable('a','b','User')", 'Set-ItemProperty x',
-            'New-ItemProperty x', "[Environment]::GetFolderPath('UserProfile')", 'reg.exe add x', 'setx a b', 'curl.exe x', 'wsl.exe --status'
+            'New-ItemProperty x', "[Environment]::GetFolderPath('UserProfile')", 'reg.exe add x', 'setx a b', 'curl.exe x', 'wsl.exe --status',
+            'reg add x', 'curl x', 'wget x', 'Remove-ItemProperty x'
         Set-Content -LiteralPath "$fixture\windows\a.ps1" -Value $banned
         Set-Content -LiteralPath "$fixture\bootstrap.ps1" -Value '# ok', 'iwr x'
         Set-Content -LiteralPath "$fixture\windows\test.ps1" -Value 'iwr x'
         Set-Content -LiteralPath "$fixture\windows\test-fakes\b.ps1" -Value 'iwr x'
-        Set-Content -LiteralPath "$fixture\windows\ok.ps1" -Value 'Invoke-RestMethod x -OutFile y; wsl --status; Get-ItemProperty x; $registry = 1'
+        Set-Content -LiteralPath "$fixture\windows\ok.ps1" -Value 'Invoke-RestMethod x -OutFile y; wsl --status; Get-ItemProperty x; $registry = 1; $reg = 2'
         $found = @(Get-ForbiddenCalls $fixture)
         Assert-Equal ($banned.Count + 1) $found.Count ($found -join "`n")
         foreach ($line in 1..$banned.Count) { Assert-True (($found -join "`n") -match "a\.ps1:${line}:") "line $line not reported" }
         Assert-True (($found -join "`n") -match 'bootstrap\.ps1:2:') ($found -join "`n")
+        # A root spelled unlike the expanded file names, as with 8.3 short names.
+        Assert-Equal $found.Count @(Get-ForbiddenCalls "$fixture\.").Count 'test.ps1 must stay excluded'
     }
     'sandbox-refuses-real-home' = {
         $r = Invoke-Sandbox -Root (New-Sandbox) -Command '"ran"' -Env @{ APPDATA = $env:APPDATA }
