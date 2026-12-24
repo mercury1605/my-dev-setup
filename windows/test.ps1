@@ -660,12 +660,19 @@ $env:PATH += ";$HOME\py"
 Probe real python python ''
 function Get-ItemProperty { $args | ForEach-Object { $_ } | Where-Object { "$_" -like 'HK*' } | ForEach-Object { Write-Host "key=$_" } }
 Probe keys x '' 'x'
+# A malformed value in one key must not hide what another key holds.
+function Get-ItemProperty {
+    if (@($args | ForEach-Object { $_ }) -like 'HKLM:*') { throw 'Specified cast is not valid.' }
+    [pscustomobject]@{ DisplayName = 'Chrome' }
+}
+Probe bad-key x '' 'Chrome'
+Probe bad-key-absent x '' 'Firefox'
 '@
         $r = Invoke-Sandbox -Root $root -Command $command -Env @{ FAKE_APPS = 'Postman x64 12.36.1' }
         Assert-Equal 0 $r.ExitCode $r.Output
         $uninstall = 'Microsoft\Windows\CurrentVersion\Uninstall\*'
         foreach ($line in 'scoop=True', 'old-scoop=True', 'half=False', 'command=True', 'no-command=False', 'app=True', 'other-app=False', 'nothing=False',
-            'function=False', 'stub=False', 'real=True', "key=HKLM:\SOFTWARE\$uninstall", "key=HKLM:\SOFTWARE\WOW6432Node\$uninstall", "key=HKCU:\SOFTWARE\$uninstall") {
+            'function=False', 'stub=False', 'real=True', 'bad-key=True', 'bad-key-absent=False', "key=HKLM:\SOFTWARE\$uninstall", "key=HKLM:\SOFTWARE\WOW6432Node\$uninstall", "key=HKCU:\SOFTWARE\$uninstall") {
             Assert-True ($r.Output -match "(?m)^$([regex]::Escape($line))\r?$") "missing '$line' in:`n$($r.Output)"
         }
     }

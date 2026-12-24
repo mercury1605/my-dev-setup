@@ -56,7 +56,13 @@ function Test-ToolInstalled([Parameter(Mandatory)]$Tool) {
     $keys = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*',
         'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*',
         'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*'
-    [bool](Get-ItemProperty $keys -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -like $Tool.App })
+    foreach ($key in $keys) {
+        # A malformed value can throw despite SilentlyContinue: then the tool is not found there.
+        try { $found = Get-ItemProperty $key -Name DisplayName -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -like $Tool.App } }
+        catch { Write-Host "Could not read ${key}: $($_.Exception.Message)"; continue }
+        if ($found) { return $true }
+    }
+    $false
 }
 
 function New-Result {
