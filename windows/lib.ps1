@@ -5,8 +5,9 @@ function Get-ScoopRoot {
 }
 
 function Read-PackageList([Parameter(Mandatory)][string]$Path) {
+    # Collected first: a bad line must stop a pipeline before it gets any entry.
     $number = 0
-    foreach ($line in Get-Content -LiteralPath $Path) {
+    $list = foreach ($line in Get-Content -LiteralPath $Path) {
         $number++
         if ($line -match '^\s*(#|$)') { continue }
         $columns = @($line.Split('|') | ForEach-Object { $_.Trim() })
@@ -18,6 +19,7 @@ function Read-PackageList([Parameter(Mandatory)][string]$Path) {
             App     = $columns[2]
         }
     }
+    $list
 }
 
 # True when the tool is there, whether Scoop or something else installed it.
@@ -50,6 +52,11 @@ function New-Result {
 function Invoke-Scoop([Parameter(Mandatory)][string[]]$Arguments) {
     # Scoop writes to stderr on success too; that must not stop the caller.
     $ErrorActionPreference = 'Continue'
+    # A missing command would leave the previous exit code, possibly 0.
+    if (-not (Get-Command scoop -ErrorAction SilentlyContinue)) {
+        Write-Host "scoop is not on PATH; did not run: scoop $Arguments"
+        return 1
+    }
     scoop @Arguments | Out-Host
     $LASTEXITCODE
 }

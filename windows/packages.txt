@@ -12,7 +12,7 @@ main/codex                  | codex   |
 main/herdr                  | herdr   |
 extras/vscode               | code    | Microsoft Visual Studio Code*
 extras/idea                 | idea    | IntelliJ IDEA*
-extras/googlechrome         | chrome  | Google Chrome*
+extras/googlechrome         | chrome  | Google Chrome
 extras/dbeaver              | dbeaver | DBeaver*
 extras/postman              |         | Postman*
 nerd-fonts/JetBrainsMono-NF |         |

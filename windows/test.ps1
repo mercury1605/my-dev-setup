@@ -39,7 +39,7 @@ function Invoke-Scenario([string]$Name, [scriptblock]$Body) {
         } else {
             $keep = $true
             "FAIL $Current $Name"
-            "  $($_.Exception.Message)"
+            $_.Exception.Message -split '\r?\n' | ForEach-Object { "  $_" }
         }
     }
     foreach ($root in $script:Sandboxes) {
@@ -123,6 +123,8 @@ function New-Sandbox {
     )
     $root = Join-Path $env:TEMP "mds-$([IO.Path]::GetRandomFileName().Replace('.', ''))"
     $script:Sandboxes += $root
+    # A killed worker cannot clean up, so the pool needs the name beforehand.
+    if ($env:MDS_TEST_CHILD -eq 'scenario') { [Console]::Out.WriteLine("  sandbox made: $root") }
     $userHome = "$root\$HomeName"
     $null = New-Item -ItemType Directory -Force "$userHome\AppData\Roaming", "$userHome\AppData\Local",
         "$root\bin", "$root\fakes", "$root\repo", "$root\tmp"
@@ -204,11 +206,11 @@ exit `$LASTEXITCODE
     }
 }
 
-# Runs a hook as Claude Code does, once per input with the JSON on stdin, four at a
+# Runs a hook as Claude Code does, once per input with the JSON on stdin, two at a
 # time. The inputs are only read; nothing they name is executed.
 function Invoke-Hook([string]$Name, [string[]]$Inputs) {
-    for ($i = 0; $i -lt $Inputs.Count; $i += 4) {
-        $batch = foreach ($json in $Inputs[$i..([Math]::Min($i + 3, $Inputs.Count - 1))]) {
+    for ($i = 0; $i -lt $Inputs.Count; $i += 2) {
+        $batch = foreach ($json in $Inputs[$i..([Math]::Min($i + 1, $Inputs.Count - 1))]) {
             $info = [Diagnostics.ProcessStartInfo]::new('powershell.exe')
             $info.Arguments = "-NoProfile -ExecutionPolicy Bypass -File `"$Repo\.claude\hooks\$Name`""
             $info.RedirectStandardInput = $true
@@ -301,6 +303,7 @@ Set-Content -LiteralPath $mark -Value 1
 Start-Sleep -Seconds 2
 "  running=$(@(Get-ChildItem -LiteralPath $PSScriptRoot -Filter run-*).Count)"
 Remove-Item -LiteralPath $mark
+if ($Name -in 'hang', 'a') { "  sandbox made: $PSScriptRoot" }
 if ($Name -eq 'hang') { "PASS $Line hang"; Start-Sleep -Seconds 60 }
 if ($Name -eq 'crash') { exit 3 }
 if ($Name -eq 'silent') { exit 0 }
@@ -317,7 +320,9 @@ if ($Name -eq 'liar') { exit 1 }
         $wanted = 'FAIL hang', 'PASS a', 'FAIL crash', 'PASS b', 'FAIL silent', 'FAIL liar', 'PASS c' |
             ForEach-Object { $_ -replace ' ', " $Current " }
         Assert-Equal ($wanted -join ';') ($results -join ';') $text
-        Assert-True ($text -match 'TIMEOUT') $text
+        Assert-True ($text -match '(?m)^  TIMEOUT after 15s$') $text
+        Assert-Equal 1 @($out -match 'sandbox').Count $text
+        Assert-True ($out -ccontains "  sandbox left behind: $root") $text
         $running = @([regex]::Matches($text, 'running=(\d+)') | ForEach-Object { [int]$_.Groups[1].Value })
         $most = ($running | Measure-Object -Maximum).Maximum
         Assert-True ($most -ge 2 -and $most -le 3) "ran $most at once: $text"
@@ -595,6 +600,76 @@ exit 0
         }
         Assert-True ($r.Calls -contains 'scoop bucket add extras') ($r.Calls -join "`n")
     }
+    'harness-failure-indented' = {
+        $out = @(Invoke-Scenario 'y' { throw "first`r`nPASS $Current b`nlast" })
+        Assert-Equal "FAIL $Current y;  first;  PASS $Current b;  last" ($out -join ';') 'every line of a message'
+    }
+    'harness-names-sandboxes' = {
+        $console = [Console]::Out
+        $written = New-Object IO.StringWriter
+        try {
+            [Console]::SetOut($written)
+            $root = New-Sandbox -Tools @()
+        } finally { [Console]::SetOut($console) }
+        Assert-Equal "  sandbox made: $root" $written.ToString().TrimEnd() 'a worker must name its sandbox'
+    }
+    'harness-hook-limit' = {
+        $root = New-Sandbox -Tools @()
+        $null = New-Item -ItemType Directory -Force "$root\.claude\hooks"
+        Set-Content -LiteralPath "$root\.claude\hooks\probe.ps1" -Value @'
+$mark = Join-Path $PSScriptRoot "run-$PID"
+Set-Content -LiteralPath $mark -Value 1
+Start-Sleep -Seconds 3
+"running=$(@(Get-ChildItem -LiteralPath $PSScriptRoot -Filter run-*).Count)"
+Remove-Item -LiteralPath $mark
+'@
+        $Repo = $root
+        $results = @(Invoke-Hook 'probe.ps1' '{}', '{}', '{}', '{}')
+        $running = @($results | ForEach-Object { if ($_.Output -match 'running=(\d+)') { [int]$Matches[1] } })
+        Assert-Equal 4 $running.Count ($results.Error -join "`n")
+        Assert-Equal 2 ($running | Measure-Object -Maximum).Maximum "hooks at once: $($running -join ',')"
+    }
+    'list-bad-later-line' = {
+        $command = @'
+. .\windows\lib.ps1
+Set-Content -LiteralPath .\list.txt -Value '', '# head', 'main/git | git |', 'main/bad'
+try { Read-PackageList -Path .\list.txt | ForEach-Object { "saw=$($_.Name)" } } catch { $_.Exception.Message }
+'@
+        $r = Invoke-Sandbox -Root (New-Sandbox) -Command $command
+        Assert-True ($r.Output -match '(?m)^packages\.txt line 4: main/bad\r?$') $r.Output
+        Assert-True ($r.Output -notmatch 'saw=') "entries before the bad line leaked: $($r.Output)"
+    }
+    'detect-empty-app' = {
+        $command = @'
+$ErrorActionPreference = 'Stop'
+. .\windows\lib.ps1
+function Get-ItemProperty { [pscustomobject]@{ Publisher = 'no name' } }
+"empty=$(Test-ToolInstalled -Tool ([pscustomobject]@{ Name = 'x'; Command = ''; App = '' }))"
+'@
+        $r = Invoke-Sandbox -Root (New-Sandbox) -Command $command
+        Assert-True ($r.Output -match '(?m)^empty=False\r?$') $r.Output
+    }
+    'detect-chrome' = {
+        $command = '. .\windows\lib.ps1; "chrome=$(Test-ToolInstalled -Tool (Read-PackageList -Path .\windows\packages.txt | Where-Object { $_.Name -eq ''googlechrome'' }))"'
+        foreach ($case in @('Google Chrome Canary', 'False'), @('Google Chrome', 'True')) {
+            $r = Invoke-Sandbox -Root (New-Sandbox) -Command $command -Env @{ FAKE_APPS = $case[0] }
+            Assert-True ($r.Output -match "(?m)^chrome=$($case[1])\r?$") "$($case[0]): $($r.Output)"
+        }
+    }
+    'detect-no-scoop' = {
+        $command = @'
+$ErrorActionPreference = 'Stop'
+. .\windows\lib.ps1
+$global:LASTEXITCODE = 0
+$code = @(Invoke-Scoop -Arguments 'list')
+"code=$($code -join ',')"
+exit 0
+'@
+        $r = Invoke-Sandbox -Root (New-Sandbox -Tools @()) -Command $command
+        Assert-Equal 0 $r.ExitCode $r.Output
+        Assert-True ($r.Output -match '(?m)^code=1\r?$') $r.Output
+        Assert-True ($r.Output -match '(?m)^scoop is not on PATH') $r.Output
+    }
     'scripts-parse' = {
         $files = Get-ChildItem -LiteralPath $Repo -Recurse -Force -Filter *.ps1 |
             Where-Object { $_.FullName.Substring($Repo.Length) -notmatch '^\\(\.git|\.superpowers)\\' }
@@ -650,10 +725,15 @@ function Invoke-Pool([string[]]$Names, [scriptblock]$NewInfo, [int]$Limit, [int]
             $running.Remove($i)
             $result = Wait-Child $child ([Math]::Max(0, $Seconds - [int]$child.Clock.Elapsed.TotalSeconds))
             $lines = @($result.Output -split '\r?\n' | Where-Object { $_ })
+            $made = @($lines -match '^  sandbox made: ' | ForEach-Object { $_ -replace '^  sandbox made: ' })
+            $lines = @($lines -notmatch '^  sandbox made: ')
+            # Wait-Child only got what was left of the limit.
+            if ($result.TimedOut) { $lines = @($lines -replace '^TIMEOUT after \d+s$', "TIMEOUT after ${Seconds}s") }
             $verdict = @($lines -match "^(PASS|FAIL|SKIP) $Current $([regex]::Escape($Names[$i]))( \(|$)")
             $code = if ($result.TimedOut) { -1 } else { $child.Process.ExitCode }
             if ($verdict.Count -ne 1 -or $code -ne [int]($verdict[0] -like 'FAIL *')) {
                 $lines = @("FAIL $Current $($Names[$i])", "  worker exit code $code") + @($lines | ForEach-Object { "  $_" })
+                $lines += @($made | Where-Object { Test-Path -LiteralPath $_ } | ForEach-Object { "  sandbox left behind: $_" })
             }
             $done[$i] = $lines
         }
