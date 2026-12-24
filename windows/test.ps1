@@ -853,7 +853,15 @@ $lock.Dispose()
 "keybindings=$(Test-Path -LiteralPath "$user\keybindings.json")"
 $null = & .\windows\restore.ps1 6>&1; "restore=$LASTEXITCODE"
 "original=$((Same $git "$original\.gitconfig") -and (Same $settings "$original\settings.json"))"
+# Without VS Code there is no telling where its settings go: Scoop's copy reads another folder.
+Remove-Item -LiteralPath "$env:FAKE_ROOT\bin\code.cmd"
+& .\windows\apply-config.ps1 | ForEach-Object { "no-code $($_.Name)=$($_.Status) $($_.Detail)" }
+"no-code exit=$LASTEXITCODE $(Same $settings "$original\settings.json")"
+$state = [IO.File]::ReadAllText("$backup\backup.json") | ConvertFrom-Json
+"no-code listed=$(($state.files | ForEach-Object { Split-Path $_.path -Leaf }) -join ',')"
 '@
+        Assert-Lines $r 'no-code .gitconfig=Installed ', 'no-code settings.json=Failed VS Code is not installed',
+            'no-code keybindings.json=Failed VS Code is not installed', 'no-code exit=1 True', 'no-code listed=.gitconfig'
         Assert-Lines $r 'apply=1', 'git-untouched=True', 'settings-applied=True', 'keybindings=False', 'restore=0', 'original=True'
         Assert-True ($r.Output -match '(?m)^\.gitconfig=Failed .*\.gitconfig') $r.Output
         Assert-True ($r.Output -match '(?m)^settings\.json=Installed') $r.Output
