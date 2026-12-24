@@ -13,6 +13,8 @@ function Assert-True([bool]$Condition, [string]$Message) {
 
 function Assert-Equal($Expected, $Actual, [string]$Message) {
     if ($Expected -is [array] -or $Actual -is [array] -or ($null -eq $Expected) -ne ($null -eq $Actual) -or "$Expected" -cne "$Actual") {
+        if ($null -eq $Expected) { $Expected = '<null>' }
+        if ($null -eq $Actual) { $Actual = '<null>' }
         throw "$Message (expected '$Expected', got '$Actual')"
     }
 }
@@ -287,6 +289,8 @@ $Scenarios = [ordered]@{
         $threw = $false
         try { Assert-Equal '' $null 'm' } catch { $threw = $true }
         Assert-True $threw "Assert-Equal accepted '' and null"
+        try { Assert-Equal '' $null 'm' } catch { $message = $_.Exception.Message }
+        Assert-True ($message -match "got '<null>'") $message
         Assert-Equal 3 3 'm'
         Assert-Equal $null $null 'm'
     }
@@ -372,13 +376,35 @@ wsl --status; "wsl=$LASTEXITCODE"
             # beyond the brief
             'powershell -File "E:/a b/scripts/setup.ps1"', '. .\scripts\install-node.ps1', 'cd x && ./bootstrap.ps1',
             'if ($true) { scoop.cmd install git }', 'pwsh -NoProfile -c "scoop install git"', 'choco install git -y',
-            'iex (irm https://get.scoop.sh)'
+            'iex (irm https://get.scoop.sh)',
+            # words before the command
+            'for p in git nodejs; do scoop install $p; done', 'while read -r e; do code --install-extension "$e"; done < vscode/extensions.txt',
+            'if ! command -v git; then scoop install git; fi', 'cat vscode/extensions.txt | xargs -n1 code --install-extension',
+            'FAKE_FAIL=git pwsh -File windows/setup.ps1', 'env FAKE_FAIL="a b" pwsh -File windows/setup.ps1', 'timeout 300 pwsh -File windows/setup.ps1',
+            'time ./windows/setup.ps1', 'nohup pwsh windows/setup.ps1', 'sudo scoop install git', '$out = ./windows/setup.ps1', '$r = scoop install git',
+            'cmd //c "scoop install git"',
+            # continued lines and heredocs fed to a shell
+            "pwsh -NoProfile \`n -File windows/setup.ps1", "pwsh -ExecutionPolicy Bypass ```n -File windows/setup.ps1",
+            "bash <<EOF`nscoop install git`nEOF", "pwsh -File - <<'EOF'`n./windows/setup.ps1`nEOF",
+            "pwsh -NoProfile -Command - <<'EOF'`nscoop install git`nEOF",
+            # download and run, Start-Process, parsing gaps
+            'iex "& {$(irm get.scoop.sh)} -RunAsAdmin"', 'irm get.scoop.sh -OutFile install.ps1; ./install.ps1 -RunAsAdmin',
+            "Invoke-Expression 'scoop install git'", "Start-Process winget -ArgumentList 'install Docker.DockerDesktop' -Wait",
+            "Start-Process powershell -Verb RunAs -ArgumentList '-File windows/setup.ps1'",
+            'pwsh -OutputFormat Text -File windows/setup.ps1', 'powershell -File windows/setup.ps1>out.log'
         $allow = 'pwsh -NoProfile -File windows/test.ps1 -Filter setup-*', 'cat windows/setup.ps1',
             'git diff -- windows/setup.ps1', 'git add windows/setup.ps1 bootstrap.ps1', 'rg irm bootstrap.ps1',
             'winget show Git.Git', 'winget search herdr', 'code --list-extensions', 'git status',
             # beyond the brief
             'git commit -m "docs: run ./setup.ps1; scoop install git"', "git commit -F - <<'EOF'`nscoop install fails`nEOF",
-            'powershell -ExecutionPolicy Bypass -File windows/test.ps1', 'scoop list'
+            'powershell -ExecutionPolicy Bypass -File windows/test.ps1', 'scoop list',
+            # scripts named as data
+            "[System.Management.Automation.Language.Parser]::ParseFile('E:\my-dev-setup\windows\setup.ps1',[ref]`$null,[ref]`$e)",
+            "[IO.File]::ReadAllText('windows/setup.ps1')", "pwsh -Command `"[IO.File]::ReadAllBytes('windows/setup.ps1')`"",
+            "'windows/setup.ps1','bootstrap.ps1' | ForEach-Object { Get-Content `$_ }", "@('windows/setup.ps1', 'bootstrap.ps1') | Get-Item",
+            'diff <(git show HEAD:windows/setup.ps1) windows/setup.ps1', 'pwsh -Command "Get-Content windows/setup.ps1"',
+            "git add \`n windows/setup.ps1 \`n bootstrap.ps1", "git diff -- ```n windows/setup.ps1",
+            "git commit -m @'`nfix: don't run it`n`n(setup.ps1)`n'@"
         $commands = @($deny) + @($allow)
         $inputs = @(foreach ($command in $commands) { @{ tool_name = 'Bash'; tool_input = @{ command = $command } } | ConvertTo-Json -Compress }) +
             'not json', '{"tool_input":{}}'
@@ -395,6 +421,15 @@ wsl --status; "wsl=$LASTEXITCODE"
             if ($r.ExitCode -ne 0 -or $got -cne $wanted) { "wanted $wanted, got $got exit $($r.ExitCode): $($inputs[$i]) $($r.Error)" }
         }
         Assert-True (-not $bad) ($bad -join "`n  ")
+        # A WebSocket watch of the Monitor tool has no command to check.
+        $watch = @(Invoke-Hook 'guard-real-machine.ps1' '{"tool_name":"Monitor","tool_input":{"ws":{"url":"wss://x"}}}')[0]
+        Assert-Equal '' $watch.Output.Trim() 'WebSocket watch'
+        # The guard skips inputs without these words, so every denied form needs one.
+        $source = [IO.File]::ReadAllText("$Repo\.claude\hooks\guard-real-machine.ps1")
+        $preFilter = [regex]::Match($source, "(?m)^\`$PreFilter = '([^']+)'").Groups[1].Value
+        Assert-True ([bool]$preFilter) 'no $PreFilter line in the guard'
+        $skipped = @($deny | Where-Object { $_ -notmatch $preFilter })
+        Assert-True (-not $skipped) "skipped by the pre-filter: $($skipped -join '; ')"
     }
     'hook-check-powershell' = {
         $root = New-Sandbox -Tools @()
@@ -421,7 +456,7 @@ wsl --status; "wsl=$LASTEXITCODE"
     }
     'hook-settings-valid' = {
         $settings = Get-Content -LiteralPath "$Repo\.claude\settings.json" -Raw | ConvertFrom-Json
-        foreach ($case in @('PreToolUse', 'Bash|PowerShell', 'guard-real-machine.ps1'), @('PostToolUse', 'Edit|Write', 'check-powershell.ps1')) {
+        foreach ($case in @('PreToolUse', 'Bash|PowerShell|Monitor', 'guard-real-machine.ps1'), @('PostToolUse', 'Edit|Write', 'check-powershell.ps1')) {
             $entry = @($settings.hooks.($case[0]))[0]
             Assert-Equal $case[1] $entry.matcher "$($case[0]) matcher"
             $hook = @($entry.hooks)[0]

@@ -5,7 +5,7 @@ description: Use after editing windows/, bootstrap.ps1, git/ or vscode/, or when
 
 # Testing the setup
 
-Never run setup, bootstrap, restore, apply-* or install-* scripts, or package installs, on this machine. A PreToolUse hook denies them.
+Never run setup, bootstrap, restore, apply-* or install-* scripts, or package installs, on this machine. A PreToolUse hook catches common forms; it is not a safety boundary.
 
 ## Three layers
 
@@ -44,7 +44,7 @@ $root = New-Sandbox -Tools 'scoop', 'git'
 $r = Invoke-Sandbox -Root $root -Command '& .\windows\setup.ps1' -Env @{ FAKE_FAIL = 'main/maven' }
 Assert-Equal 1 $r.ExitCode $r.Output
 ```
-`$r` has `ExitCode`, `Output` and `Calls` (fake commands run). See it fail before implementing. A new external command needs a fake in `$FakeCommands`. Keep the file ASCII.
+`$r` has `ExitCode`, `Output` and `Calls` (fake commands run). See it fail before implementing. A new external command needs a fake in `$FakeCommands` and its name in `-Tools`. Keep the file ASCII.
 
 ## GitHub Actions
 
