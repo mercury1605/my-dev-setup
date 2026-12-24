@@ -13,7 +13,7 @@ Never run setup, bootstrap, restore, apply-* or install-* scripts, or package in
 |---|---|---|---|
 | 1. Static (`scripts-parse`, check-powershell hook) | this machine, read only | parses, ASCII only; `scripts-parse` also rejects calls the sandbox cannot contain | anything at run time |
 | 2. Sandbox (`windows/test.ps1`) | this machine, temp folder, fake commands | bootstrap and setup flow, error handling, backup, restore | real installs |
-| 3. GitHub Actions (`.github/workflows/windows.yml`, not in the repo yet) | disposable Windows VM | real installs, portable VS Code, restore | UAC, Docker Desktop, a bare machine |
+| 3. GitHub Actions (`.github/workflows/windows.yml`) | disposable Windows VM | `checks`: the sandbox suite with a real symlink; `full-setup`: real installs, portable VS Code, restore | UAC, Docker Desktop, a bare machine |
 
 The sandbox is redirection, not a VM: scripts run as the real user. Registry and network calls must be faked in `windows/test-fakes/prelude.ps1`. Child processes do not get those fakes, so scripts call each other with `&`.
 
@@ -48,7 +48,7 @@ Assert-True ($r.Output -match '(?m)^  maven  ') $r.Output
 
 ## GitHub Actions
 
-Applies once `.github/workflows/windows.yml` exists. Ask the user before any `git push`: the repo is public, and so are the logs.
+`checks` runs on every push and pull request; `full-setup` only on a manual run or a pushed commit message containing `[full-setup]`. Ask the user before any `git push`: the repo is public, and so are the logs.
 
 ```powershell
 gh workflow run windows.yml --ref <branch>   # works once the workflow is on master
@@ -56,4 +56,4 @@ gh run watch
 gh run view --log-failed
 ```
 
-Before that, a pushed commit message containing `[full-setup]` triggers the real install job. Reproduce a failure in the sandbox before fixing it.
+Reproduce a failure in the sandbox before fixing it.
