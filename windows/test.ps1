@@ -96,24 +96,24 @@ function Stop-Descendants([int]$Id, [datetime]$Since) {
 $FakeCommands = @{
     git = @'
 if not "%~1"=="clone" exit /b 0
-echo ;%FAKE_FAIL%;| findstr /l /i /c:";clone;" >nul && exit /b 1
-xcopy /e /i /q /y "%FAKE_ROOT%\repo" "%~3" >nul
+echo ;%FAKE_FAIL%;| %SystemRoot%\System32\findstr.exe /l /i /c:";clone;" >nul && exit /b 1
+%SystemRoot%\System32\xcopy.exe /e /i /q /y "%FAKE_ROOT%\repo" "%~3" >nul
 '@
     code = @'
 if not "%~1"=="--list-extensions" goto install
-echo ;%FAKE_FAIL%;| findstr /l /i /c:";list-extensions;" >nul && exit /b 1
+echo ;%FAKE_FAIL%;| %SystemRoot%\System32\findstr.exe /l /i /c:";list-extensions;" >nul && exit /b 1
 if exist "%FAKE_ROOT%\extensions" type "%FAKE_ROOT%\extensions"
 exit /b 0
 :install
 if not "%~1"=="--install-extension" exit /b 0
-echo ;%FAKE_FAIL%;| findstr /l /i /c:";%~2;" >nul && exit /b 1
+echo ;%FAKE_FAIL%;| %SystemRoot%\System32\findstr.exe /l /i /c:";%~2;" >nul && exit /b 1
 >>"%FAKE_ROOT%\extensions" echo %~2
 exit /b 0
 '@
     winget = @'
 if not "%~1"=="install" exit /b 0
-echo ;%FAKE_FAIL%;| findstr /l /i /c:";Docker.DockerDesktop;" >nul && exit /b 1
-echo %*| findstr /l /i "Docker.DockerDesktop" >nul && >>"%FAKE_ROOT%\fake-apps.txt" echo Docker Desktop
+echo ;%FAKE_FAIL%;| %SystemRoot%\System32\findstr.exe /l /i /c:";Docker.DockerDesktop;" >nul && exit /b 1
+echo %*| %SystemRoot%\System32\findstr.exe /l /i "Docker.DockerDesktop" >nul && >>"%FAKE_ROOT%\fake-apps.txt" echo Docker Desktop
 exit /b 0
 '@
     wsl = @'
@@ -146,7 +146,7 @@ function New-Sandbox {
         $header = "@echo off`r`n>>`"%FAKE_LOG%`" echo $name %*`r`n"
         Set-Content -LiteralPath "$root\fakes\$name.cmd" -Value ($header + $FakeCommands[$name]) -Encoding Ascii
     }
-    # wsl.exe is in System32, so the fake is always needed to keep it unreachable.
+    # Every Windows has wsl.exe, so every sandbox has the fake.
     foreach ($name in @($Tools) + 'wsl') {
         if ($name -eq 'scoop') {
             $null = New-Item -ItemType Directory -Force "$userHome\scoop\shims", "$userHome\scoop\buckets\main\bucket"
@@ -201,7 +201,8 @@ exit `$LASTEXITCODE
     $path = "$Root\bin"
     # An installed Scoop has its shims on PATH; a fresh install must add them itself.
     if (Test-Path -LiteralPath "$userHome\scoop\shims") { $path += ";$userHome\scoop\shims" }
-    $vars['PATH'] = "$path;$env:WINDIR\System32;$env:WINDIR"
+    # No Windows folders: a real tool in them, such as docker.exe, would pass for installed.
+    $vars['PATH'] = $path
     if ($Current -eq 'powershell') { $vars['PSModulePath'] = "$env:WINDIR\System32\WindowsPowerShell\v1.0\Modules" }
     foreach ($name in $Env.Keys) { $vars[$name] = $Env[$name] }
 
@@ -393,8 +394,10 @@ function Test-Guard([int]$Part) {
 $Scenarios = [ordered]@{
     'sandbox-is-isolated' = {
         $root = New-Sandbox
-        $r = Invoke-Sandbox -Root $root -Command '"H=$HOME"; "A=$env:APPDATA"; "G=$((Get-Command git).Source)"; Set-ExecutionPolicy RemoteSigned -Scope CurrentUser'
+        $r = Invoke-Sandbox -Root $root -Command '"H=$HOME"; "A=$env:APPDATA"; "G=$((Get-Command git).Source)"; "W=$((Get-Command whoami.exe, where.exe -ErrorAction SilentlyContinue).Source)"; Set-ExecutionPolicy RemoteSigned -Scope CurrentUser'
         Assert-Equal 0 $r.ExitCode $r.Output
+        # Every Windows has these two; a docker.exe or winget.exe beside them would pass for installed.
+        Assert-Lines $r 'W='
         foreach ($k in 'H', 'A', 'G') { Assert-True ($r.Output -match "(?m)^$k=$([regex]::Escape($root))") "$k escapes sandbox" }
         Assert-True (($r.Calls -join "`n") -match 'Set-ExecutionPolicy') 'policy call must be faked'
     }
@@ -417,7 +420,7 @@ $Scenarios = [ordered]@{
         Assert-True ($r.ExitCode -ne 0 -and $r.Output -match 'boom') "throw must fail: $($r.Output)"
     }
     'sandbox-limits-background-processes' = {
-        $command = '$i = New-Object Diagnostics.ProcessStartInfo ping.exe, "-n 40 127.0.0.1"; $i.UseShellExecute = $false; "ping=$([Diagnostics.Process]::Start($i).Id)"; exit 0'
+        $command = '$i = New-Object Diagnostics.ProcessStartInfo "$env:WINDIR\System32\ping.exe", "-n 40 127.0.0.1"; $i.UseShellExecute = $false; "ping=$([Diagnostics.Process]::Start($i).Id)"; exit 0'
         $clock = [Diagnostics.Stopwatch]::StartNew()
         $r = Invoke-Sandbox -Root (New-Sandbox) -Command $command -TimeoutSeconds 10
         Assert-True ($clock.Elapsed.TotalSeconds -lt 25) "waited $($clock.Elapsed.TotalSeconds)s"
