@@ -20,7 +20,6 @@ Never run `scoop install` on this machine; read the manifest instead.
 5. Add one line to `windows/packages.txt`: `bucket/name | command | installed app name`. Git stays first, since adding buckets needs it.
 6. Only when no bucket has the package, write `windows/install-<name>.ps1` and add its name to the step list in `windows/setup.ps1` (see below).
 7. Run `pwsh -NoProfile -File windows/test.ps1`. `list-parses` and `install-fresh` check the package count; update both.
-8. Update the tool list in `README.md`.
 
 ## A custom install script
 
