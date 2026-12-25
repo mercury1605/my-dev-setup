@@ -1,0 +1,18 @@
+# package                   | command | installed app name
+main/git                    | git     |
+main/nodejs-lts             | node    |
+main/pnpm                   | pnpm    |
+main/python                 | python  |
+java/temurin21-jdk          | java    |
+main/maven                  | mvn     |
+main/gradle                 | gradle  |
+main/gh                     | gh      |
+main/claude-code            | claude  |
+main/codex                  | codex   |
+main/herdr                  | herdr   |
+extras/vscode               | code    | Microsoft Visual Studio Code*
+extras/idea                 | idea    | IntelliJ IDEA*
+extras/googlechrome         | chrome  | Google Chrome
+extras/dbeaver              | dbeaver | DBeaver*
+extras/postman              |         | Postman*
+nerd-fonts/JetBrainsMono-NF |         |

@@ -1,0 +1,108 @@
+name: windows
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    strategy:
+      fail-fast: false
+      matrix:
+        shell: [powershell, pwsh]
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Test in ${{ matrix.shell }}
+        shell: pwsh
+        env:
+          TEST_SHELL: ${{ matrix.shell }}
+        run: |
+          pwsh -NoProfile -File windows/test.ps1 -Shell $env:TEST_SHELL | Tee-Object -Variable out
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # The runner can create symlinks, so a SKIP here is an error.
+          if (-not ($out -match '^PASS \S+ config-symlink$')) {
+            throw 'config-symlink did not PASS. It must run on the runner, not SKIP.'
+          }
+
+  # Real installs on a throwaway machine. Slow, so only on request.
+  full-setup:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'push' && contains(github.event.head_commit.message, '[full-setup]'))
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Create an owner .gitconfig
+        run: |
+          [IO.File]::WriteAllText("$env:USERPROFILE\.gitconfig", "[user]`n`tname = CI Owner`n")
+          (Get-FileHash -LiteralPath "$env:USERPROFILE\.gitconfig").Hash | Set-Content -LiteralPath "$env:RUNNER_TEMP\gitconfig.sha256"
+
+      - name: Setup
+        run: powershell -ExecutionPolicy Bypass -File windows/setup.ps1
+
+      - name: Check tools, config and extensions
+        run: |
+          . .\windows\lib.ps1
+          # This step does not see the PATH changes setup made.
+          $env:PATH += ";$(Get-ScoopRoot)\shims"
+          foreach ($tool in 'claude', 'codex', 'herdr') {
+            & $tool --version
+            if ($LASTEXITCODE -ne 0) { throw "$tool --version exited with $LASTEXITCODE" }
+          }
+
+          # The portable folder for Scoop's VS Code, %APPDATA% if the image ships its own.
+          $user = Get-VsCodeUserDir
+          Write-Host "VS Code user folder: $user"
+          $pairs = @("$env:USERPROFILE\.gitconfig", 'git\.gitconfig'), @("$user\settings.json", 'vscode\settings.json')
+          foreach ($pair in $pairs) {
+            if ((Get-FileHash -LiteralPath $pair[0]).Hash -ne (Get-FileHash -LiteralPath $pair[1]).Hash) { throw "$($pair[0]) is not the repo's $($pair[1])" }
+          }
+
+          $code = (Get-Command code -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1).Source
+          if (-not $code) { $code = "$(Get-ScoopRoot)\apps\vscode\current\bin\code.cmd" }
+          $present = @(& $code --list-extensions)
+          if ($LASTEXITCODE -ne 0) { throw "code --list-extensions exited with $LASTEXITCODE" }
+          $missing = @(Get-Content -LiteralPath vscode\extensions.txt | ForEach-Object { $_.Trim() } | Where-Object { $_ -and $present -notcontains $_ })
+          if ($missing) { throw "Missing extensions: $missing" }
+
+      - name: Setup again installs nothing
+        run: |
+          powershell -ExecutionPolicy Bypass -File windows/setup.ps1 | Tee-Object -Variable out
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $again = @($out -match '^(Installing |Adding Scoop bucket )')
+          if ($again) { throw "The second run installed something: $($again -join '; ')" }
+          # Without this, a run that did nothing would pass as well.
+          foreach ($line in 'Already present:', '  git', '  vscode', '  postman') {
+            if ($out -notcontains $line) { throw "The second run did not report '$($line.Trim())' as present" }
+          }
+
+      - name: Restore
+        run: |
+          powershell -ExecutionPolicy Bypass -File windows/restore.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $before = Get-Content -LiteralPath "$env:RUNNER_TEMP\gitconfig.sha256"
+          if ((Get-FileHash -LiteralPath "$env:USERPROFILE\.gitconfig").Hash -ne $before) { throw '.gitconfig is not the one from before setup' }
+
+      # Public. It holds the setup transcript only: tool output of a throwaway machine.
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: setup-logs
+          path: logs/
