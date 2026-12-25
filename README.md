@@ -17,7 +17,7 @@ It installs the tools in [`windows/packages.txt`](windows/packages.txt) through 
 3. Run the setup. It clones this repo to `~\my-dev-setup`:
 
    ```powershell
-   irm https://raw.githubusercontent.com/mercury1605/my-dev-setup/master/bootstrap.ps1 | iex
+   irm https://raw.githubusercontent.com/mercury1605/my-dev-setup/main/bootstrap.ps1 | iex
    ```
 
 4. Read the summary. If something failed, fix it and run the command under [Update](#update).

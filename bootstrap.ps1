@@ -1,5 +1,5 @@
 # New or borrowed machine, pasted into an open terminal:
-#   irm https://raw.githubusercontent.com/mercury1605/my-dev-setup/master/bootstrap.ps1 | iex
+#   irm https://raw.githubusercontent.com/mercury1605/my-dev-setup/main/bootstrap.ps1 | iex
 # That terminal runs this text itself, so there is no exit here: it would close the window.
 & {
     $ErrorActionPreference = 'Stop'

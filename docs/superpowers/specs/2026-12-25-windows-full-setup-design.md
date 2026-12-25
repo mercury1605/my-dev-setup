@@ -48,7 +48,7 @@ Các script `install-git`, `install-java`, `install-node`, `install-vscode`, `in
 
 ```powershell
 # Máy mới, chưa có Git
-irm https://raw.githubusercontent.com/mercury1605/my-dev-setup/master/bootstrap.ps1 | iex
+irm https://raw.githubusercontent.com/mercury1605/my-dev-setup/main/bootstrap.ps1 | iex
 
 # Đã clone sẵn
 powershell -ExecutionPolicy Bypass -File windows/setup.ps1

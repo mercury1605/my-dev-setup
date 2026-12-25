@@ -51,7 +51,7 @@ Assert-True ($r.Output -match '(?m)^  maven  ') $r.Output
 `checks` runs on every push and pull request; `full-setup` only on a manual run or a push whose last commit message contains `[full-setup]`. Ask the user before any `git push`: the repo is public, and so are the logs.
 
 ```powershell
-gh workflow run windows.yml --ref <branch>   # works once the workflow is on master
+gh workflow run windows.yml --ref <branch>   # works once the workflow is on main
 gh run watch
 gh run view --log-failed
 ```

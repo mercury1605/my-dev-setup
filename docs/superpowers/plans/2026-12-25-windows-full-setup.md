@@ -307,7 +307,7 @@ Chỉ đọc file trên máy thật, không ghi.
 - [ ] **Step 1: Viết workflow**
   - Trigger: `push`, `pull_request`, `workflow_dispatch`. `permissions: contents: read`. Runner `windows-latest`. `actions/checkout@v7`, `actions/upload-artifact@v7`.
   - Job `checks`: `pwsh -NoProfile -File windows/test.ps1`.
-  - Job `full-setup`, timeout 45 phút, chỉ chạy khi bấm tay hoặc commit message chứa `[full-setup]` (nút bấm tay chỉ hiện sau khi workflow có trên `master`):
+  - Job `full-setup`, timeout 45 phút, chỉ chạy khi bấm tay hoặc commit message chứa `[full-setup]` (nút bấm tay chỉ hiện sau khi workflow có trên `main`):
     1. Tạo sẵn `~/.gitconfig` mẫu, lưu hash.
     2. `powershell -ExecutionPolicy Bypass -File windows/setup.ps1`, exit 0.
     3. `claude --version`, `codex --version`, `herdr --version` chạy được; `settings.json` nằm trong thư mục portable; `code --list-extensions` có đủ ID trong `extensions.txt`.
