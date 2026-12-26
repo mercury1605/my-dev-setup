@@ -12,6 +12,8 @@ It installs the tools in [`windows/packages.txt`](windows/packages.txt) through 
    wsl --install
    ```
 
+   If WSL reports that virtualization is not enabled, turn it on in the BIOS/UEFI.
+
 2. Choose the terminal. As Administrator, the config files become links into this repo, so edits in VS Code or by `git config --global` show up in `git status`. Without administrator rights they are normally copies, and edits stay on the machine.
 
 3. Run the setup. It clones this repo to `~\my-dev-setup`:
@@ -64,6 +66,7 @@ The last two may be empty. They find a copy installed without Scoop: `command` o
 The log is `~\my-dev-setup\logs\setup.log`.
 
 - **Docker failed**: run `wsl --install` as Administrator, restart, then run setup again.
+- **winget is missing**: Windows sets it up in the background after the first sign-in. Wait a few minutes, or update App Installer in the Microsoft Store, then run setup again.
 - **`scoop` does not run in a new terminal**: scripts are blocked. Setup sets the execution policy to `RemoteSigned` for the current user when none is set, but a Group Policy wins over it.
 - **Scoop does not install after an interrupted run**: a partial `~\scoop` folder is in the way. Delete it only if there is no `scoop` command and no `~\scoop\shims\scoop.ps1`; in a working Scoop, that folder holds the installed apps and their data.
 - **VS Code settings failed**: they are written only when VS Code is installed. Fix that first, then run setup again.
