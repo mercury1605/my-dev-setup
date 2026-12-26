@@ -559,10 +559,12 @@ git clone https://example.invalid/repo.git "$HOME\clone"; "clone=$LASTEXITCODE $
 "apps=$((Get-ItemProperty HKCU:\x).DisplayName -join ',')"
 try { New-Item -ItemType SymbolicLink -Path "$HOME\link" -Target $code -ErrorAction Stop | Out-Null; 'link=made' } catch { 'link=refused' }
 wsl --status; "wsl=$LASTEXITCODE"
+$key = 'HKCU:\SOFTWARE\my-dev-setup test'
+"key=$(Test-Path -LiteralPath $key)"; New-Item -Path $key; "key=$(Test-Path -LiteralPath $key) $(Microsoft.PowerShell.Management\Test-Path -LiteralPath $key)"
 '@
         $r = Invoke-Sandbox -Root $root -Command $command -Env @{ FAKE_FAIL = 'main/maven;a.bad'; FAKE_APPS = 'Postman x64 1;Other'; FAKE_NO_SYMLINK = '1'; FAKE_NO_WSL = '1' }
         foreach ($line in 'before=False', 'policy=Undefined', 'policy=RemoteSigned', 'bucket-without-git=1', 'git=0', 'bucket=0', 'bucket-again=2', 'no-bucket=1',
-            'maven=1 False', 'data=True', 'ext=0', 'ext-bad=1', 'list=a.ok', 'clone=0 True', 'apps=Postman x64 1,Other', 'link=refused', 'wsl=1') {
+            'maven=1 False', 'data=True', 'ext=0', 'ext-bad=1', 'list=a.ok', 'clone=0 True', 'apps=Postman x64 1,Other', 'link=refused', 'wsl=1', 'key=False', 'key=True False') {
             Assert-True ($r.Output -match "(?m)^$([regex]::Escape($line))\r?$") "missing '$line' in:`n$($r.Output)"
         }
         Assert-True ($r.Calls -contains 'scoop install main/git') ($r.Calls -join "`n")
@@ -1115,12 +1117,17 @@ Link $git "$HOME\gone"
         $git = [array]::IndexOf($r.Calls, 'scoop install main/git')
         $first = [array]::IndexOf($r.Calls, @($r.Calls -like 'scoop bucket add *')[0])
         Assert-True ($git -ge 0 -and $git -lt $first) "git must come before the buckets: $calls"
+        # The font manifest writes to this key without creating it.
+        $font = [array]::IndexOf($r.Calls, 'scoop install nerd-fonts/JetBrainsMono-NF')
+        Assert-Equal 'New-Item HKCU:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts' $r.Calls[$font - 1] $calls
     }
     'install-partial' = {
         # Present tools, three ways for a package to fail and a bucket that fails.
         # Scoop is installed, but the terminal is older than it: no shims on PATH.
         $command = @'
 $env:PATH = ($env:PATH -split ';' | Where-Object { $_ -notlike '*\scoop\shims' }) -join ';'
+# The key holds the fonts of the owner.
+$global:FakeKeys = @('HKCU:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts')
 # Clones that were interrupted. Setup does not need the last one.
 $null = New-Item -ItemType Directory "$HOME\scoop\buckets\extras", "$HOME\scoop\buckets\nerd-fonts", "$HOME\scoop\buckets\owner"
 & .\windows\install-packages.ps1 | ForEach-Object { "R $($_.Name)=$($_.Status) $($_.Detail)" }
@@ -1138,6 +1145,7 @@ $null = New-Item -ItemType Directory "$HOME\scoop\buckets\extras", "$HOME\scoop\
         Assert-True ($calls -notmatch 'install \S*(git|googlechrome|postman)(\r?\n|$)') "present tools were installed: $calls"
         Assert-Equal 'scoop bucket add java;scoop bucket rm extras;scoop bucket add extras;scoop bucket rm nerd-fonts' (@($r.Calls -like 'scoop bucket *') -join ';') 'only a broken bucket is replaced'
         Assert-True ($r.Calls -notcontains 'scoop-installer') "the installer ran over an installed Scoop: $calls"
+        Assert-True (-not @($r.Calls -like 'New-Item *')) "an existing registry key was created again: $calls"
     }
     'install-required' = {
         $command = @'

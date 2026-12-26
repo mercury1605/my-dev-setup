@@ -6,6 +6,10 @@ function Install-Package($Tool) {
     if (Test-ToolInstalled -Tool $Tool) { return New-Result -Name $Tool.Name -Status Present }
     Write-Host "Installing $($Tool.Name)..."
     try {
+        # A new Windows user may not have this key. The font manifests write to it without
+        # creating it, and Scoop reports success although no font was registered.
+        $fonts = 'HKCU:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts'
+        if ($Tool.Package -like 'nerd-fonts/*' -and -not (Test-Path -LiteralPath $fonts)) { $null = New-Item -Path $fonts }
         $code = Invoke-Scoop -Arguments 'install', $Tool.Package
         # Scoop can exit 0 after a failed install.
         if ($code -eq 0 -and (Test-ToolInstalled -Tool $Tool)) { return New-Result -Name $Tool.Name -Status Installed }

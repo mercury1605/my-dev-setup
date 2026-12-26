@@ -53,8 +53,21 @@ function Get-ItemProperty {
     $apps | Where-Object { $_ } | ForEach-Object { [pscustomobject]@{ DisplayName = $_.Trim() } }
 }
 
+# Registry keys that exist. A new Windows user has no key for fonts.
+$global:FakeKeys = @()
+
+function Test-Path {
+    if ("$args" -match '(HK\w+:\S.*)') { return $global:FakeKeys -contains $Matches[1] }
+    Microsoft.PowerShell.Management\Test-Path @args
+}
+
 # A simple function, so @args keeps dynamic parameters such as -Target.
 function New-Item {
+    if ("$args" -match '(HK\w+:\S.*)') {
+        Write-FakeCall "New-Item $($Matches[1])"
+        $global:FakeKeys += $Matches[1]
+        return
+    }
     if ($env:FAKE_NO_SYMLINK -eq '1' -and "$args" -match 'SymbolicLink') {
         for ($i = 0; $i -lt $args.Count - 1; $i++) {
             if ("$($args[$i])" -match '^-(ErrorAction|EA):?$') { $ErrorActionPreference = $args[$i + 1] }
