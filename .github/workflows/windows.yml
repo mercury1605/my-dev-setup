@@ -53,6 +53,12 @@ jobs:
           [IO.File]::WriteAllText("$env:USERPROFILE\.gitconfig", "[user]`n`tname = CI Owner`n")
           (Get-FileHash -LiteralPath "$env:USERPROFILE\.gitconfig").Hash | Set-Content -LiteralPath "$env:RUNNER_TEMP\gitconfig.sha256"
 
+      # A new Windows user may not have this key, and the font manifest does not create it.
+      - name: Remove the user font key
+        run: |
+          $fonts = 'HKCU:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts'
+          if (Test-Path -LiteralPath $fonts) { Remove-Item -LiteralPath $fonts -Recurse }
+
       - name: Setup
         run: powershell -ExecutionPolicy Bypass -File windows/setup.ps1
 
@@ -80,6 +86,16 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "code --list-extensions exited with $LASTEXITCODE" }
           $missing = @(Get-Content -LiteralPath vscode\extensions.txt | ForEach-Object { $_.Trim() } | Where-Object { $_ -and $present -notcontains $_ })
           if ($missing) { throw "Missing extensions: $missing" }
+
+      # Scoop reports success even when no font was registered.
+      - name: Check the font is registered
+        run: |
+          $key = Get-Item -LiteralPath 'HKCU:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts'
+          $names = @($key.GetValueNames() -like 'JetBrainsMonoNerdFont-*')
+          if (-not $names) { throw 'No JetBrainsMono font is registered' }
+          $lost = @($names | Where-Object { -not (Test-Path -LiteralPath $key.GetValue($_)) })
+          if ($lost) { throw "Registered without a file: $($lost -join ', ')" }
+          Write-Host "$($names.Count) fonts registered"
 
       - name: Setup again installs nothing
         run: |
